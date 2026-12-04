@@ -53,13 +53,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Install govulncheck
-        env:
-          # renovate: datasource=go depName=golang.org/x/vuln
-          GOVULNCHECK_VERSION: v1.10.0
-        run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+      # govulncheck is a `tool` in go.mod: go.sum pins its content hash, Renovate (gomod) updates it.
       - name: Run govulncheck
-        run: govulncheck ./...
+        run: go tool govulncheck ./...
 
   dependency-review:
     permissions:
