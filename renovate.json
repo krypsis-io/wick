@@ -17,7 +17,8 @@
         "golang.org/x/sync",
         "golang.org/x/telemetry"
       ],
-      "commitMessagePrefix": "ci(deps):"
+      "commitMessagePrefix": "ci(deps):",
+      "minimumReleaseAge": "7 days"
     }
   ]
 }
