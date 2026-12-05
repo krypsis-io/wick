@@ -41,4 +41,5 @@ make lint    # golangci-lint run --timeout=5m
 
 ## Reviews
 
-- CodeRabbit reviews a PR once, when it is marked ready. A push does not start another review. Comment `@coderabbitai review` to request one.
+- CodeRabbit reviews a PR to `main` once, when it is marked ready. A push does not start another review. Comment `@coderabbitai review` to request one.
+- CodeRabbit does not review Renovate PRs or PRs with the `skip-review` label automatically.

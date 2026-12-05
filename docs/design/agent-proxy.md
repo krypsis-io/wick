@@ -27,7 +27,7 @@ Inside the session, the agent uses `kubectl` as usual:
 ```text
 $ kubectl get secret ledger-creds -n payments -o yaml
 data:
-  DB_PASSWORD: '[REDACTED:kubernetes-secret]'
+  DB_PASSWORD: W1JFREFDVEVEOmt1YmVybmV0ZXMtc2VjcmV0XQ==  # base64 of [REDACTED:kubernetes-secret]
 $ kubectl exec -n payments ledger-api-7d9 -- cat /etc/creds/key
 Error from server (Forbidden): wick: pods/exec is denied by agent policy
 ```
@@ -76,7 +76,7 @@ A process that runs as your user can do anything you can do. So the design does 
 | Use another local tool that has its own kubeconfig, such as an IDE | Access through that tool. | Out of scope. The docs say so. |
 | Redaction misses a value | The value reaches the agent. | Structural rules for known kinds, the detector for all other strings, fail-closed decoding and end-to-end tests. |
 
-The first release is a guardrail. It keeps secrets out of an agent's context during normal work. It does not stop an agent that deliberately uses your real kubeconfig. The cheapest real boundary is a read-only ServiceAccount for agent sessions. The README and the startup warning tell users this.
+The first release is a guardrail. It keeps secrets out of an agent's context during normal work. It does not stop an agent that deliberately uses your real kubeconfig. The cheapest real boundary is a ServiceAccount for agent sessions that cannot read Secrets or other sensitive resources. Read-only access alone does not protect Secret contents, because read access includes `get secrets`. The README and the startup warning tell users this.
 
 ## Architecture
 
@@ -91,7 +91,7 @@ Code goes in `internal/agentproxy`, with one file for each part: session, reques
 ### Session
 
 - The proxy runs in the `wick` process. It listens on `127.0.0.1` on a random port.
-- Each session has its own CA and bearer token. The derived kubeconfig holds both. A request without the token gets 401, so other local processes cannot use the session.
+- Each session has its own CA and bearer token. The derived kubeconfig holds both. A request without the token gets 401, so a local process that cannot read the derived kubeconfig cannot use the session. A process that runs as the same OS user can read that file and use the token.
 - When the session ends, the token and CA stop working.
 
 ### Upstream
@@ -106,7 +106,7 @@ Code goes in `internal/agentproxy`, with one file for each part: session, reques
 
 - Read verbs pass: `get`, `list`, `watch`. POST passes only for `selfsubjectaccessreviews`, `selfsubjectrulesreviews` and `selfsubjectreviews`. All other requests return 403. Server-side dry-run also returns 403.
 - Built-in denies apply with or without a policy file: `pods/exec`, `pods/attach`, `pods/portforward`, `*/proxy`, `serviceaccounts/token`, `certificatesigningrequests`.
-- The proxy classifies non-resource paths by path first. Discovery, `/version`, `/healthz` and `/openapi/*` pass to the response stage. `/openapi/v3` and `/healthz` are `text/plain`, so content type alone would break `kubectl explain`. Other non-resource paths, such as `/metrics`, are denied.
+- The proxy classifies non-resource paths by path first. Discovery, `/version`, `/healthz` and `/openapi/*` pass to the response stage. The path, not the content type, selects the response handling. `/openapi/v3` and `/healthz` can arrive as `text/plain`, so content type alone would break `kubectl explain`. Other non-resource paths, such as `/metrics`, are denied.
 - When the policy limits namespaces, a cluster-wide list or watch of a namespaced resource returns 403. The proxy does not filter all-namespace responses.
 - The policy file comes from the user config directory, never from the working directory. An agent can edit files in the repository it works in.
 - `wick proxy --explain` prints the effective policy from the same table that the proxy uses.
@@ -125,6 +125,8 @@ A repository `.wick.yaml` can only make output stricter:
 Structural rules run first. The detector then runs on all remaining strings, through `format.ProcessJSON` with one detector for each session.
 
 - The proxy decodes JSON strictly. A body that does not decode returns 502. An unknown body never passes through as plain text.
+- `/healthz` is the only plain-text exception. Its body passes through only when it is at most 256 bytes. A larger body returns 502.
+- `/openapi/*` bodies decode as JSON whatever the content type says. A body that does not decode returns 502.
 - List items from the API do not carry `kind`. The proxy reads the kind from the List's own `kind`, then from the URL path. A response from a `/secrets` path is always a Secret.
 - Identity fields skip the detector: `metadata.name`, `namespace`, `uid`, `resourceVersion`, `generation`, `continue`, the identity fields of `ownerReferences`, `kind`, `apiVersion`, and the Table cell in the `name` column. Without this rule, the detector changed a `resourceVersion` that looked like a phone number and a node name that contained an IP address. That breaks watch resume and follow-up reads. A secret in an object name reaches the agent, and the docs say so.
 - Secret `data` values become the base64 form of the placeholder, so typed clients can still decode them.
