@@ -5,7 +5,8 @@
     {
       "description": "Go module updates ship in the binary: use the deps type so release-please lists them under Dependencies and opens a release PR",
       "matchManagers": ["gomod"],
-      "commitMessagePrefix": "deps:"
+      "commitMessagePrefix": "deps:",
+      "minimumReleaseAge": "7 days"
     },
     {
       "description": "govulncheck is a CI-only go.mod tool and its modules never ship in the binary: use ci(deps) so release-please does not open a release PR",
