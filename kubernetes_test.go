@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/krypsis-io/wick"
+	"gopkg.in/yaml.v3"
 )
 
 // fakePEM returns a PEM-shaped private key block with a random body, plus the
@@ -170,5 +171,120 @@ func TestKubernetesSecretPayload(t *testing.T) {
 	}
 	if !strings.Contains(out, encoded[:12]) {
 		t.Errorf("ConfigMap data was redacted:\n%s", out)
+	}
+}
+
+// TestKubernetesSecretLastAppliedEscapes checks that a Secret value in the
+// last-applied-configuration annotation is redacted however the annotation's
+// JSON spells it, in a YAML and in a JSON document.
+func TestKubernetesSecretLastAppliedEscapes(t *testing.T) {
+	r := func() string { return randAlnum(t, 12) }
+	// Each entry is a value as the annotation writes it and the value it
+	// decodes to. Neither may appear in the output.
+	values := []struct{ key, written, decoded string }{}
+	add := func(key, written, decoded string) {
+		values = append(values, struct{ key, written, decoded string }{key, written, decoded})
+	}
+	a, b, c, d, e, f, g := r(), r(), r(), r(), r(), r(), r()
+	add("solidus", a+`\/x`, a+"/x")
+	add("non-ascii", b+`\u00e9x`, b+"éx")
+	add("ascii", c+`\u0041x`, c+"Ax")
+	add("html-upper", d+`\u003Cx\u003E\u0026`, d+"<x>&")
+	add("html-lower", e+`\u003cx\u003e\u0026`, e+"<x>&")
+	add("html-plain", f+`<x>&`, f+"<x>&")
+	add("quote-newline", g+`\"x\ny\\z`, g+"\"x\ny\\z")
+
+	var data []string
+	for _, v := range values {
+		data = append(data, `"`+v.key+`":"`+v.written+`"`)
+	}
+	annotation := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"ledger-creds"},"stringData":{` + strings.Join(data, ",") + `}}`
+
+	asYAML := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ledger-creds\n  annotations:\n" +
+		"    kubectl.kubernetes.io/last-applied-configuration: |\n      " + annotation + "\n"
+	asJSON, err := json.Marshal(map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata": map[string]any{"name": "ledger-creds", "annotations": map[string]string{
+			"kubectl.kubernetes.io/last-applied-configuration": annotation + "\n",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, input string
+		annotation  func(t *testing.T, out string) string
+	}{
+		{"yaml", asYAML, func(t *testing.T, out string) string {
+			var doc struct {
+				Metadata struct{ Annotations map[string]string }
+			}
+			if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatalf("output does not parse: %v\n%s", err, out)
+			}
+			return doc.Metadata.Annotations["kubectl.kubernetes.io/last-applied-configuration"]
+		}},
+		{"json", string(asJSON), func(t *testing.T, out string) string {
+			var doc struct {
+				Metadata struct{ Annotations map[string]string }
+			}
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatalf("output does not parse: %v\n%s", err, out)
+			}
+			return doc.Metadata.Annotations["kubectl.kubernetes.io/last-applied-configuration"]
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _, err := wick.Redact(tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ann := tc.annotation(t, out)
+			var applied struct {
+				Kind       string
+				Metadata   struct{ Name string }
+				StringData map[string]string
+			}
+			if err := json.Unmarshal([]byte(ann), &applied); err != nil {
+				t.Fatalf("annotation does not parse: %v\n%s", err, ann)
+			}
+			if applied.Kind != "Secret" || applied.Metadata.Name != "ledger-creds" {
+				t.Errorf("annotation lost its kind or name:\n%s", ann)
+			}
+			for _, v := range values {
+				got, ok := applied.StringData[v.key]
+				if !ok {
+					t.Errorf("key %q is missing:\n%s", v.key, ann)
+				}
+				if got == v.decoded {
+					t.Errorf("value of %q was not redacted:\n%s", v.key, ann)
+				}
+				// The random prefix is in every spelling of the value.
+				if prefix := v.decoded[:12]; strings.Contains(out, prefix) {
+					t.Errorf("value of %q leaked:\n%s", v.key, out)
+				}
+			}
+		})
+	}
+}
+
+// TestLastAppliedOnOtherKindsIsNotRewritten checks that the annotation of an
+// object that is not a Secret keeps its text, including a data map.
+func TestLastAppliedOnOtherKindsIsNotRewritten(t *testing.T) {
+	for _, kind := range []string{"ConfigMap", "Pod", "Deployment"} {
+		t.Run(kind, func(t *testing.T) {
+			annotation := `{ "kind":"` + kind + `",  "data":{"REGION":"eu\u002Dwest\/1","NOTE":"a\u0026b"} }`
+			input := "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: ledger\n  annotations:\n" +
+				"    kubectl.kubernetes.io/last-applied-configuration: |\n      " + annotation + "\n"
+			out, _, err := wick.Redact(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out, annotation) {
+				t.Errorf("annotation changed:\n%s", out)
+			}
+		})
 	}
 }
