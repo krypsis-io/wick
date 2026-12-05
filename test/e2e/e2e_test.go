@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -127,6 +128,18 @@ func runMain(m *testing.M) int {
 	env.kubeconfig = filepath.Join(tmp, "kubeconfig")
 	env.context = "kind-" + cluster
 
+	// The signal handler and the watchdog stop an in-flight create and wait
+	// for it to exit before they delete the cluster.
+	createCtx, cancelCreate := context.WithCancel(context.Background())
+	defer cancelCreate()
+	createDone := make(chan struct{})
+	endCreate := sync.OnceFunc(func() { close(createDone) })
+	defer endCreate()
+	stopCreate := func() {
+		cancelCreate()
+		<-createDone
+	}
+
 	var cleanup sync.Once
 	deleteCluster := func() {
 		cleanup.Do(func() {
@@ -146,6 +159,7 @@ func runMain(m *testing.M) int {
 	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-interrupted
+		stopCreate()
 		deleteCluster()
 		removeTmp()
 		os.Exit(1)
@@ -157,6 +171,7 @@ func runMain(m *testing.M) int {
 		margin := min(d/10, time.Minute)
 		watchdog := time.AfterFunc(d-margin, func() {
 			fmt.Fprintf(os.Stderr, "e2e: the test timeout is near, deleting the cluster\n")
+			stopCreate()
 			deleteCluster()
 			removeTmp()
 			os.Exit(1)
@@ -170,7 +185,9 @@ func runMain(m *testing.M) int {
 		return 1
 	}
 	start := time.Now()
-	if out, err := kind("create", "cluster", "--name", cluster, "--kubeconfig", env.kubeconfig, "--config", kindConfig, "--wait", "120s"); err != nil {
+	out, err := kindContext(createCtx, "create", "cluster", "--name", cluster, "--kubeconfig", env.kubeconfig, "--config", kindConfig, "--wait", "120s")
+	endCreate()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: create cluster: %v\n%s", err, out)
 		return 1
 	}
@@ -200,7 +217,11 @@ func testTimeout() time.Duration {
 }
 
 func kind(args ...string) ([]byte, error) {
-	cmd := exec.Command("kind", args...)
+	return kindContext(context.Background(), args...)
+}
+
+func kindContext(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "kind", args...)
 	cmd.Env = append(os.Environ(), "KUBECONFIG="+env.kubeconfig)
 	return cmd.CombinedOutput()
 }
