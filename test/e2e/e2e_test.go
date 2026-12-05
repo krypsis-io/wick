@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"math/big"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -89,12 +91,18 @@ func runMain(m *testing.M) int {
 			return 1
 		}
 	}
+	keep := os.Getenv("E2E_KEEP_CLUSTER") == "1"
 	tmp, err := os.MkdirTemp("", "wick-e2e-")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
 	}
-	defer os.RemoveAll(tmp)
+	removeTmp := func() {
+		if !keep {
+			os.RemoveAll(tmp)
+		}
+	}
+	defer removeTmp()
 
 	env.home = filepath.Join(tmp, "home")
 	if err := os.Mkdir(env.home, 0o700); err != nil {
@@ -119,14 +127,18 @@ func runMain(m *testing.M) int {
 	env.kubeconfig = filepath.Join(tmp, "kubeconfig")
 	env.context = "kind-" + cluster
 
+	var cleanup sync.Once
 	deleteCluster := func() {
-		if os.Getenv("E2E_KEEP_CLUSTER") == "1" {
-			fmt.Fprintf(os.Stderr, "e2e: kept cluster %s\n", cluster)
-			return
-		}
-		if out, err := kind("delete", "cluster", "--name", cluster, "--kubeconfig", env.kubeconfig); err != nil {
-			fmt.Fprintf(os.Stderr, "e2e: delete cluster %s: %v\n%s", cluster, err, out)
-		}
+		cleanup.Do(func() {
+			if keep {
+				fmt.Fprintf(os.Stderr, "e2e: kept cluster %s\ne2e: kubectl --kubeconfig %s --context %s\ne2e: delete it with: kind delete cluster --name %s --kubeconfig %s\n",
+					cluster, env.kubeconfig, env.context, cluster, env.kubeconfig)
+				return
+			}
+			if out, err := kind("delete", "cluster", "--name", cluster, "--kubeconfig", env.kubeconfig); err != nil {
+				fmt.Fprintf(os.Stderr, "e2e: delete cluster %s: %v\n%s", cluster, err, out)
+			}
+		})
 	}
 	defer deleteCluster()
 
@@ -135,9 +147,22 @@ func runMain(m *testing.M) int {
 	go func() {
 		<-interrupted
 		deleteCluster()
-		os.RemoveAll(tmp)
+		removeTmp()
 		os.Exit(1)
 	}()
+
+	// A go test timeout panics without running deferred calls, so delete the
+	// cluster shortly before the timeout ends.
+	if d := testTimeout(); d > 0 {
+		margin := min(d/10, time.Minute)
+		watchdog := time.AfterFunc(d-margin, func() {
+			fmt.Fprintf(os.Stderr, "e2e: the test timeout is near, deleting the cluster\n")
+			deleteCluster()
+			removeTmp()
+			os.Exit(1)
+		})
+		defer watchdog.Stop()
+	}
 
 	kindConfig := filepath.Join(tmp, "kind.yaml")
 	if err := os.WriteFile(kindConfig, []byte(kindClusterConfig), 0o600); err != nil {
@@ -156,6 +181,22 @@ func runMain(m *testing.M) int {
 	}
 	fmt.Fprintf(os.Stderr, "e2e: cluster ready in %s, crash loop in %s\n", created.Sub(start).Round(time.Second), time.Since(created).Round(time.Second))
 	return m.Run()
+}
+
+// testTimeout returns the -test.timeout value, or 0 when there is none.
+func testTimeout() time.Duration {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	f := flag.Lookup("test.timeout")
+	if f == nil {
+		return 0
+	}
+	d, err := time.ParseDuration(f.Value.String())
+	if err != nil {
+		return 0
+	}
+	return d
 }
 
 func kind(args ...string) ([]byte, error) {
@@ -222,7 +263,7 @@ func b64(s string) string {
 }
 
 // jsonEscaped returns s as kubectl writes it inside a JSON string, where &
-// becomes &.
+// becomes \u0026.
 func jsonEscaped(s string) string {
 	b, err := json.Marshal(s)
 	if err != nil {
@@ -555,13 +596,15 @@ func TestBrokenSecretRuleFails(t *testing.T) {
 			if r.wickExit != 0 && r.wickExit != 1 {
 				t.Fatalf("wick exit code is %d, want 0 or 1", r.wickExit)
 			}
+			// Only the kubernetes-secret rule catches the notes value, so the
+			// leak must be that value, not another one.
 			failures := checkSample(r, secrets, nil)
 			for _, f := range failures {
-				if strings.HasPrefix(f, leakPrefix) {
+				if strings.HasPrefix(f, leakPrefix+"Secret notes value") {
 					return
 				}
 			}
-			t.Errorf("checkSample reported no leak with the kubernetes-secret rule off: %q", failures)
+			t.Errorf("checkSample did not report the notes value as leaked with the kubernetes-secret rule off: %q", failures)
 		})
 	}
 }
