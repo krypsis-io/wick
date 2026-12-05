@@ -1,0 +1,214 @@
+# Agent proxy
+
+Status: planned. No code exists yet. Issues #56 to #65 track the work.
+
+This document describes the first release of `wick proxy` and `wick run`. The issues hold the exact scope and pass conditions. This document holds the reasons and the threat model.
+
+## Problem
+
+RBAC controls what an identity can see. An AI agent that uses your kubeconfig has your identity. Every Secret, environment variable, ConfigMap value and log line that you can read can go into the agent's context, and from there into prompts, transcripts and provider logs.
+
+`wick` redacts text that you pipe through it. An agent does not pipe its output through anything. It calls `kubectl`, a Kubernetes MCP server or client-go directly.
+
+## Solution
+
+A local proxy sits between the agent and the API server. The agent gets a kubeconfig that points at the proxy. The proxy holds the real credentials, forwards read requests and redacts each response by resource type before the agent sees it.
+
+```sh
+# Start the proxy, run the agent through it, clean up when the agent exits.
+wick run --context staging -- claude
+
+# Run the proxy alone, for an agent that starts some other way.
+wick proxy --context staging
+```
+
+Inside the session, the agent uses `kubectl` as usual:
+
+```text
+$ kubectl get secret ledger-creds -n payments -o yaml
+data:
+  DB_PASSWORD: W1JFREFDVEVEOmt1YmVybmV0ZXMtc2VjcmV0XQ==  # base64 of [REDACTED:kubernetes-secret]
+$ kubectl exec -n payments ledger-api-7d9 -- cat /etc/creds/key
+Error from server (Forbidden): wick: pods/exec is denied by agent policy
+```
+
+The same binary installs as the `kubectl-wick` plugin, so `kubectl wick run` also works.
+
+## First release scope
+
+In scope:
+
+- Read-only access: `get`, `list` and `watch`.
+- Redaction of objects, lists, Tables, watch streams and pod logs.
+- Built-in denies, namespace rules and a per-resource policy.
+- `--tokenize` sessions.
+- `--audit FILE` and an exit summary.
+- Homebrew, `install.sh` and a `krypsis-io` krew index.
+
+Not in scope:
+
+- Writes. Every non-read request returns 403. The only exceptions are the self-check requests that `kubectl auth can-i` and `kubectl auth whoami` send.
+- Helm. Helm stores releases as Secrets, and the proxy masks Secret data, so Helm cannot work. The proxy returns 403 with a clear message for Helm release requests.
+- An OS sandbox for the agent (`--sandbox`).
+- Windows. `wick run` and `wick proxy` exit 2 on Windows. Plain `wick` still works there.
+- The official `kubernetes-sigs/krew-index` listing.
+
+The sandbox and the official krew listing wait for a request from an outside user.
+
+## Threat model
+
+Assume that the agent can run any shell command as your OS user. It can kill the proxy, read files or edit config. It can do this on purpose, by accident, or because text in the cluster told it to (prompt injection). A log line or an annotation is enough for that.
+
+A process that runs as your user can do anything you can do. So the design does not try to make the proxy impossible to stop. Each attack must end in one of two results:
+
+1. The agent loses access. This is acceptable.
+2. The agent gets real credentials or a direct path to the API server. The design must close this result, or the docs must state it plainly.
+
+| Attack | Result | First release |
+|---|---|---|
+| Kill the proxy | The derived kubeconfig points at a dead port. Access fails closed. | `wick run` ends the agent and exits 2. |
+| Kill `wick run` | The proxy dies with it. Access fails closed. | Covered. |
+| Use `~/.kube/config` or another kubeconfig | Full access without redaction. | Not stopped. The docs and the startup warning say so. |
+| Get a new token from a cloud CLI (`aws eks get-token`, `gcloud`, `az`) | Full access without redaction. | Not stopped. The docs say so. |
+| Edit the policy file | The running proxy reads the policy once at start. A restart needs real credentials, which is the row above. | Covered. |
+| Use API features that create credentials or skip redaction: `serviceaccounts/token`, CSRs, `exec`, `*/proxy`, `Impersonate-*` | Bypass through the proxy. | Built-in denies and header removal. |
+| Overwrite a real Secret with redacted text | Data loss. | Read-only. |
+| Use another local tool that has its own kubeconfig, such as an IDE | Access through that tool. | Out of scope. The docs say so. |
+| Redaction misses a value | The value reaches the agent. | Structural rules for known kinds, the detector for all other strings, fail-closed decoding and end-to-end tests. |
+
+The first release is a guardrail. It keeps secrets out of an agent's context during normal work. It does not stop an agent that deliberately uses your real kubeconfig. The cheapest real boundary is a ServiceAccount for agent sessions that cannot read Secrets or other sensitive resources. Read-only access alone does not protect Secret contents, because read access includes `get secrets`. The README and the startup warning tell users this.
+
+## Architecture
+
+```text
+agent ──(derived kubeconfig: https://127.0.0.1:PORT, session token, session CA)──▶
+  wick proxy ── policy ── upstream (client-go rest + clientcmd, your kubeconfig) ──▶ API server
+             ◀── response redaction (JSON, Table, watch, logs) ◀──
+```
+
+Code goes in `internal/agentproxy`, with one file for each part: session, request, upstream, policy, response, logstream, tokens and audit. The commands go in `internal/cmd`. Nothing outside these imports the proxy. The `format` package and plain `wick` do not change, except for the last-applied fix in #57.
+
+### Session
+
+- The proxy runs in the `wick` process. It listens on `127.0.0.1` on a random port.
+- Each session has its own CA and bearer token. The derived kubeconfig holds both. A request without the token gets 401, so a local process that cannot read the derived kubeconfig cannot use the session. A process that runs as the same OS user can read that file and use the token.
+- When the session ends, the token and CA stop working.
+
+### Upstream
+
+- The proxy loads your kubeconfig and context with client-go `clientcmd` and builds the transport with `rest`. This supports exec plugins (EKS, GKE, AKS, OIDC), client certificates and proxies.
+- The proxy imports only `rest` and `clientcmd` from client-go. A stripped darwin/arm64 build measured 4.5 MB without client-go, 9.2 MB with these two packages and 24.1 MB with `discovery` and `restmapper` added. A test runs `go list -deps ./cmd/wick` and fails if `k8s.io/client-go/kubernetes`, `discovery` or `restmapper` appear.
+- The proxy removes the agent's `Authorization` header and all `Impersonate-*` headers before the upstream request.
+- The proxy sends `Accept` with JSON alternatives only and keeps the Table parameters. `kubectl describe` asks for protobuf first, so this rewrite is necessary.
+- The proxy owns upstream errors. An unreachable API server gives 502. A failed exec plugin, such as an expired SSO login, gives 401. The error text and any plugin output go through the detector first.
+
+### Policy
+
+- Read verbs pass: `get`, `list`, `watch`. POST passes only for `selfsubjectaccessreviews`, `selfsubjectrulesreviews` and `selfsubjectreviews`. All other requests return 403. Server-side dry-run also returns 403.
+- Built-in denies apply with or without a policy file: `pods/exec`, `pods/attach`, `pods/portforward`, `*/proxy`, `serviceaccounts/token`, `certificatesigningrequests`.
+- The proxy classifies non-resource paths by path first. Discovery, `/version`, `/healthz` and `/openapi/*` pass to the response stage. The path, not the content type, selects the response handling. `/openapi/v3` and `/healthz` can arrive as `text/plain`, so content type alone would break `kubectl explain`. Other non-resource paths, such as `/metrics`, are denied.
+- When the policy limits namespaces, a cluster-wide list or watch of a namespaced resource returns 403. The proxy does not filter all-namespace responses.
+- The policy file comes from the user config directory, never from the working directory. An agent can edit files in the repository it works in.
+- `wick proxy --explain` prints the effective policy from the same table that the proxy uses.
+
+### Configuration in proxy mode
+
+A repository `.wick.yaml` can only make output stricter:
+
+- The proxy uses only `patterns` and `blocklist` from it, and ignores other keys with a notice on stderr.
+- Repository patterns always use the standard placeholder. A custom `replacement` could otherwise put the original value back.
+- Secret masking ignores `disable_rules`.
+- The `ipv4` and `ipv6` rules are off unless the agent policy turns them on. With them on, pod IPs, cluster IPs, node addresses and Table IP cells all become `[REDACTED]`, which blocks network debugging. The docs state that IP addresses reach the agent by default.
+
+### Response redaction
+
+Structural rules run first. The detector then runs on all remaining strings, through `format.ProcessJSON` with one detector for each session.
+
+- The proxy decodes JSON strictly. A body that does not decode returns 502. An unknown body never passes through as plain text.
+- `/healthz` is the only plain-text exception. Its body passes through only when it is at most 256 bytes. A larger body returns 502.
+- `/openapi/*` bodies decode as JSON whatever the content type says. A body that does not decode returns 502.
+- List items from the API do not carry `kind`. The proxy reads the kind from the List's own `kind`, then from the URL path. A response from a `/secrets` path is always a Secret.
+- Identity fields skip the detector: `metadata.name`, `namespace`, `uid`, `resourceVersion`, `generation`, `continue`, the identity fields of `ownerReferences`, `kind`, `apiVersion`, and the Table cell in the `name` column. Without this rule, the detector changed a `resourceVersion` that looked like a phone number and a node name that contained an IP address. That breaks watch resume and follow-up reads. A secret in an object name reaches the agent, and the docs say so.
+- Secret `data` values become the base64 form of the placeholder, so typed clients can still decode them.
+- The proxy scans `/openapi/*` JSON bodies, because a CRD schema can hold a credential in an example or default.
+- Response headers go through an allowlist.
+
+### Pod logs
+
+- The proxy buffers by line and flushes each line.
+- A private key block is held from its BEGIN line to its END line, up to 64 KiB or 200 lines. On a limit, stream end or disconnect, the proxy drops the block and writes a marker.
+- `kubectl logs --tail` can start inside a key, after the BEGIN line. So a whole line of exactly 64 base64 characters becomes `[REDACTED]`, as do the next shorter base64 line and any END line after it. Plain `wick` does not change.
+- Lines are capped at 1 MiB after redaction.
+- A client disconnect cancels the upstream request. The last partial line goes through the redactor.
+
+### Tokenize
+
+- `--tokenize` gives stable tokens, so the agent can tell two secrets apart.
+- The session key and token map stay in memory. Nothing goes to the keychain or disk unless the user passes `--save-tokens FILE`.
+- The token map is limited to 100k entries and a byte cap. Past a limit, new values become plain `[REDACTED]`.
+- One value maps to one token when responses run at the same time. A race test proves this.
+
+### Limits
+
+| Limit | Starting value |
+|---|---|
+| Response body | 64 MiB |
+| Watch event | 8 MiB |
+| Regular requests in flight | 32 |
+| Watches and log follows in flight | 64, separate from regular requests |
+| Total in-flight response bytes | Set from the 10k-item fixture |
+
+Over a request limit, the proxy returns 429. Watches and log follows hold a slot for their whole life, so a separate cap keeps short reads working. The values are estimates. Running out of memory ends the session, which fails closed.
+
+## Commands
+
+- `wick run` and `wick proxy` accept `--kubeconfig`, `--context`, `--cluster` and `--user`. kubectl rejects flags placed before a plugin name, so these flags go after `wick`.
+- With no `--context`, the proxy uses the current context and prints the cluster name.
+- The derived kubeconfig keeps the source context name and namespace, and contains only that context. `--context other` then fails instead of reaching another cluster.
+- At start, `wick` warns on stderr if the identity can read Secrets cluster-wide or is cluster-admin. The check uses raw JSON requests. The warning does not block.
+- The agent stays in the process group of `wick`. A child in its own group stopped with SIGTTIN when it read from the terminal. Ctrl-C reaches both processes, and `wick` waits for the agent. `SIGTERM` and `SIGHUP` sent to `wick` go to the agent.
+- `wick run` exits with the agent's exit code. Failures in `wick` exit 2 with a `wick:` line on stderr. If the proxy stops, `wick` ends the agent and exits 2. Processes that the agent started lose access through the dead port.
+- `--audit FILE` writes one JSON line for each request, with no values. The first line records the SHA-256 hash of the policy file in use.
+- When the agent exits, `wick run` prints the request, denied and redacted counts on stderr. With 0 requests, it prints a notice that the agent did not use the proxy and may have used the real kubeconfig.
+- `KUBECACHEDIR` points at a session directory that `wick` removes at exit. kubectl support for this variable is not yet tested.
+
+## Packaging
+
+- When invoked as `kubectl-wick`, the binary changes only help text and command names.
+- Homebrew and `install.sh` add a `kubectl-wick` symlink.
+- GoReleaser's `krews` section publishes the manifest to `krypsis-io/krew-index`. This needs that repository and a wider app token scope in `krypsis-io/.github`.
+- A `kubectl_complete-wick` script gives tab completion.
+
+## Testing
+
+- `test/e2e`, behind the build tag `e2e`, runs on a kind cluster. A separate workflow, `.github/workflows/e2e.yml`, runs it on pull requests that change `format/`, `detect/` or the proxy. GitHub path filters apply to a whole workflow, so it cannot be a job in `pr.yml`. A kind job measured 57 to 71 seconds on `ubuntu-latest`.
+- The test generates its secrets at run time. It fails if any secret value is in the output.
+- A test that only checks for leaks passes on empty output or on all errors. So each sample must also succeed, be non-empty, and keep diagnostic strings: namespace, image, `CrashLoopBackOff`, exit code.
+- `logs --previous` can return `unable to retrieve container logs` right after the first restart on kind. The test retries, and fails if real lines never arrive.
+- Unit tests use `httptest` upstreams and fixtures captured from a real API server: lists, watch events, Tables, logs and recorded `kubectl` request headers.
+
+## Build order
+
+| Issue | Part | Depends on |
+|---|---|---|
+| #56 | End-to-end test on kind | |
+| #57 | Parse the last-applied annotation | |
+| #58 | Config proxy mode | |
+| #59 | Proxy core: session, request, upstream | #58 |
+| #60 | Policy | #59 |
+| #61 | Response redaction | #59, #57 |
+| #62 | Log stream redaction | #59 |
+| #63 | Tokenize | #61 |
+| #64 | `wick run` and `wick proxy` | #56, #60, #61, #62, #63 |
+| #65 | `kubectl-wick` packaging | #64 |
+
+#56, #57 and #58 can start at the same time. #60, #61 and #62 can run in parallel after #59 if each keeps to its own files.
+
+## Later
+
+- An OS sandbox for the agent (`wick run --sandbox`), and the official krew listing.
+- Agent hardening that goes with the sandbox: remove cloud credential variables (`AWS_*`, `GOOGLE_*`, `CLOUDSDK_*`, `AZURE_*`, `ARM_*`) from the agent environment, and set `PR_SET_DUMPABLE=0` on Linux. Without a sandbox, the agent can read the same credentials from files, and many agents need these variables for other tasks.
+- Writes through policy, with a guard against redacted values in write bodies.
+- Helm support.
+- A Claude Code hook.
+- A `share` command for one-off redacted output.
