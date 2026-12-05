@@ -214,6 +214,42 @@ func TestLoadProxyClearsRepositoryReplacement(t *testing.T) {
 	}
 }
 
+func TestLoadProxyRenamesRepositoryNamesThatHaveAGlobalReplacement(t *testing.T) {
+	global := "patterns:\n" +
+		"  - name: shared\n    regex: \"G-\\\\d+\"\n    replacement: \"[GLOBAL]\"\n" +
+		"  - name: shared-project\n    regex: \"H-\\\\d+\"\n    replacement: \"[OTHER]\"\n" +
+		"  - name: plain\n    regex: \"I-\\\\d+\"\n"
+	project := "patterns:\n" +
+		"  - name: shared\n    regex: \"P-\\\\d+\"\n" +
+		"  - name: plain\n    regex: \"Q-\\\\d+\"\n" +
+		"blocklist:\n  - pattern: blocked\n    category: shared\n"
+	projectPath := writeConfigs(t, global, project)
+
+	var notice bytes.Buffer
+	got, err := LoadProxy(ProxyOptions{}, &notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []detect.CustomPattern{
+		{Name: "shared", Regex: `G-\d+`, Replacement: "[GLOBAL]"},
+		{Name: "shared-project", Regex: `H-\d+`, Replacement: "[OTHER]"},
+		{Name: "plain", Regex: `I-\d+`},
+		{Name: "shared-project-project", Regex: `P-\d+`},
+		{Name: "plain", Regex: `Q-\d+`},
+	}
+	if !reflect.DeepEqual(got.CustomPatterns, want) {
+		t.Errorf("CustomPatterns = %+v, want %+v", got.CustomPatterns, want)
+	}
+	wantBlocklist := []BlocklistEntry{{Pattern: "blocked", Category: "shared-project-project"}}
+	if !reflect.DeepEqual(got.Blocklist, wantBlocklist) {
+		t.Errorf("Blocklist = %+v, want %+v", got.Blocklist, wantBlocklist)
+	}
+	wantNotice := "wick: proxy mode renames shared in " + projectPath + " because a global pattern with a replacement has the same name\n"
+	if notice.String() != wantNotice {
+		t.Errorf("notice = %q, want %q", notice.String(), wantNotice)
+	}
+}
+
 func TestLoadProxyKeepsSecretMasking(t *testing.T) {
 	writeConfigs(t,
 		"disable_rules: [email, kubernetes-secret]\n",

@@ -88,6 +88,8 @@ type ProxyOptions struct {
 //   - The global file (~/.config/wick/config.yaml) applies in full.
 //   - Only patterns and blocklist are read from the project file. A pattern's
 //     replacement is dropped, so its matches get the standard placeholder.
+//   - A project pattern or blocklist category that has the name of a global
+//     pattern with a replacement is renamed.
 //   - The kubernetes-secret rule is never disabled.
 //   - The ipv4 and ipv6 rules are disabled unless opts.RedactIPs is set.
 //
@@ -133,6 +135,8 @@ func LoadProxy(opts ProxyOptions, notice io.Writer) (*Config, error) {
 	return cfg, nil
 }
 
+const projectNameSuffix = "-project"
+
 // mergeProxyProject appends the patterns and blocklist of the project file at
 // path to cfg, and reports every other setting in the file to notice.
 func mergeProxyProject(cfg *Config, path string, notice io.Writer) error {
@@ -169,6 +173,38 @@ func mergeProxyProject(cfg *Config, path string, notice io.Writer) error {
 	}
 	if hadReplacement {
 		_, _ = fmt.Fprintf(notice, "wick: proxy mode ignores replacement in patterns of %s\n", path)
+	}
+
+	// Replacements are applied by pattern name, and a blocklist category becomes
+	// a pattern name. A project entry that kept the name of a global pattern
+	// would take that pattern's replacement.
+	reserved := make(map[string]bool)
+	for _, p := range cfg.CustomPatterns {
+		if p.Replacement != "" {
+			reserved[p.Name] = true
+		}
+	}
+	var renamed []string
+	rename := func(name string) string {
+		if !reserved[name] {
+			return name
+		}
+		renamed = append(renamed, name)
+		for reserved[name] {
+			name += projectNameSuffix
+		}
+		return name
+	}
+	for i := range proj.CustomPatterns {
+		proj.CustomPatterns[i].Name = rename(proj.CustomPatterns[i].Name)
+	}
+	for i := range proj.Blocklist {
+		proj.Blocklist[i].Category = rename(proj.Blocklist[i].Category)
+	}
+	if len(renamed) > 0 {
+		sort.Strings(renamed)
+		renamed = slices.Compact(renamed)
+		_, _ = fmt.Fprintf(notice, "wick: proxy mode renames %s in %s because a global pattern with a replacement has the same name\n", strings.Join(renamed, ", "), path)
 	}
 
 	cfg.CustomPatterns = append(cfg.CustomPatterns, proj.CustomPatterns...)

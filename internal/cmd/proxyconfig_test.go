@@ -74,6 +74,18 @@ func TestProxyConfigRepositoryAllowlistAndReplacementDoNotChangeOutput(t *testin
 	}
 }
 
+func TestProxyConfigRepositoryNamesDoNotTakeGlobalReplacement(t *testing.T) {
+	global := "patterns:\n  - name: ticket\n    regex: \"GLOBAL-\\\\d+\"\n    replacement: \"[TICKET]\"\n"
+	project := "patterns:\n  - name: ticket\n    regex: \"ACME-\\\\d{4}\"\n" +
+		"blocklist:\n  - pattern: \"codename-\\\\w+\"\n    category: ticket\n"
+
+	got := proxyRedact(t, global, project, config.ProxyOptions{}, "a GLOBAL-1\nb ACME-4821\nc codename-osprey\n")
+
+	if want := "a [TICKET]\nb [REDACTED]\nc [REDACTED]\n"; got != want {
+		t.Errorf("output =\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestProxyConfigSecretMaskingIgnoresDisableRules(t *testing.T) {
 	const value = "plain-value-17"
 	encoded := base64.StdEncoding.EncodeToString([]byte(value))
