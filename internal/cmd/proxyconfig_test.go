@@ -1,0 +1,116 @@
+package cmd
+
+import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/krypsis-io/wick/format"
+	"github.com/krypsis-io/wick/internal/config"
+)
+
+// proxyRedact writes the global and project config files into temp dirs, loads
+// them in proxy mode and redacts input the way the plain CLI does.
+func proxyRedact(t *testing.T, global, project string, opts config.ProxyOptions, input string) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if global != "" {
+		writeTestFile(t, home+"/.config/wick/config.yaml", global)
+	}
+	repo := t.TempDir()
+	if project != "" {
+		writeTestFile(t, repo+"/.wick.yaml", project)
+	}
+	t.Chdir(repo)
+
+	cfg, err := config.LoadProxy(opts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := resolveReplacer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detector, err := newDetector(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := format.Process(input, detector, applyPerPatternReplacements(base, cfg.CustomPatterns))
+	return out
+}
+
+func TestProxyConfigRepositoryAllowlistAndReplacementDoNotChangeOutput(t *testing.T) {
+	const (
+		awsKey = "AKIAQ3EGRFT7ZLXW5N2P"
+		email  = "dana@corp.example"
+		ticket = "ACME-4821"
+	)
+	input := "key " + awsKey + "\nmail " + email + "\nticket " + ticket + "\n"
+
+	patternsOnly := "patterns:\n  - name: ticket\n    regex: \"ACME-\\\\d{4}\"\n"
+	loosened := patternsOnly +
+		"    replacement: \"" + ticket + "\"\n" +
+		"allowlist:\n  - pattern: " + awsKey + "\n  - pattern: \".*\"\n    regex: true\n" +
+		"disable_rules: [email]\n" +
+		"style: \"custom=" + awsKey + "\"\n"
+
+	want := proxyRedact(t, "", patternsOnly, config.ProxyOptions{}, input)
+	got := proxyRedact(t, "", loosened, config.ProxyOptions{}, input)
+
+	if got != want {
+		t.Errorf("output with repository allowlist and replacement =\n%s\nwant\n%s", got, want)
+	}
+	for _, value := range []string{awsKey, email, ticket} {
+		if strings.Contains(got, value) {
+			t.Errorf("output contains %q:\n%s", value, got)
+		}
+	}
+	if !strings.Contains(got, "ticket [REDACTED]") {
+		t.Errorf("repository pattern match does not show the standard placeholder:\n%s", got)
+	}
+}
+
+func TestProxyConfigSecretMaskingIgnoresDisableRules(t *testing.T) {
+	const value = "plain-value-17"
+	encoded := base64.StdEncoding.EncodeToString([]byte(value))
+	input := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: creds\ndata:\n  SETTING: " + encoded + "\n"
+	disable := "disable_rules: [kubernetes-secret]\n"
+
+	got := proxyRedact(t, disable, disable, config.ProxyOptions{}, input)
+
+	if strings.Contains(got, encoded) {
+		t.Errorf("Secret data is not masked:\n%s", got)
+	}
+}
+
+func TestProxyConfigIPRules(t *testing.T) {
+	const (
+		v4 = "10.42.7.19"
+		v6 = "2001:db8:85a3::8a2e:370:7334"
+	)
+	input := "pod " + v4 + "\nnode " + v6 + "\n"
+
+	if got := proxyRedact(t, "", "", config.ProxyOptions{}, input); got != input {
+		t.Errorf("default output = %q, want the input unchanged", got)
+	}
+
+	got := proxyRedact(t, "", "", config.ProxyOptions{RedactIPs: true}, input)
+	if strings.Contains(got, v4) || strings.Contains(got, v6) {
+		t.Errorf("output with the IP rules on contains an address:\n%s", got)
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	path = filepath.FromSlash(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
