@@ -48,6 +48,24 @@ func TestRehydrate_StructuredRoundTrip(t *testing.T) {
 	secretYAML := "apiVersion: v1\nkind: Secret\nmetadata:\n  annotations:\n" +
 		"    kubectl.kubernetes.io/last-applied-configuration: |\n      " + string(secretJSON) + "\n" +
 		"stringData:\n  config: |\n    " + strings.ReplaceAll(pass+"&<x>\n"+pem, "\n", "\n    ") + "\n"
+	// The annotation spells its values in ways that Go's encoder does not.
+	tricky := pass + "&<x> \"quoted\" back\\slash/é\nline two"
+	trickyAnnotation := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"a\u0026b"},"stringData":{"config":"` +
+		strings.NewReplacer("\\", `\\`, `"`, `\"`, "\n", `\n`, "&", `\u0026`, "<", `\u003C`, ">", `\u003E`, "/", `\/`, "é", `\u00e9`).Replace(tricky) +
+		`","plain":"` + pass + `"}}` + "\n"
+	appliedSecretYAML := "apiVersion: v1\nkind: Secret\nmetadata:\n  annotations:\n" +
+		"    kubectl.kubernetes.io/last-applied-configuration: |\n      " + trickyAnnotation +
+		"stringData:\n  plain: '" + strings.ReplaceAll(pass, "'", "''") + "'\n"
+	appliedSecretJSON, err := json.MarshalIndent(map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"annotations": map[string]string{
+			"kubectl.kubernetes.io/last-applied-configuration": trickyAnnotation,
+		}},
+		"stringData": map[string]string{"config": tricky, "plain": pass},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
 	unquote := func(s string) string { return regexp.MustCompile(`'(\[[A-Z0-9-]+\])'`).ReplaceAllString(s, "$1") }
 
 	cases := []struct {
@@ -65,6 +83,8 @@ func TestRehydrate_StructuredRoundTrip(t *testing.T) {
 		{"yaml token left unquoted", quotedYAML, pass, decodeYAML, unquote},
 		{"kubernetes secret json", string(secretJSON), pass, decodeJSON, nil},
 		{"kubernetes secret yaml with last-applied-configuration", secretYAML, pass, decodeYAML, nil},
+		{"kubernetes secret yaml with escapes in last-applied-configuration", appliedSecretYAML, pass, decodeYAML, nil},
+		{"kubernetes secret json with escapes in last-applied-configuration", string(appliedSecretJSON), pass, decodeJSON, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -90,11 +110,34 @@ func TestRehydrate_StructuredRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("rehydrated document does not parse: %v\n%s", err, restored)
 			}
-			if !reflect.DeepEqual(got, want) {
+			if !reflect.DeepEqual(decodeLastApplied(got), decodeLastApplied(want)) {
 				t.Errorf("rehydrated data differs from the original:\n%s", restored)
 			}
 		})
 	}
+}
+
+// decodeLastApplied replaces each last-applied-configuration annotation in v
+// with the data that its JSON holds, so a comparison ignores how the
+// annotation spells that JSON.
+func decodeLastApplied(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		for k, child := range val {
+			if s, ok := child.(string); ok && k == "kubectl.kubernetes.io/last-applied-configuration" {
+				if decoded, err := decodeJSON(s); err == nil {
+					val[k] = decoded
+				}
+				continue
+			}
+			val[k] = decodeLastApplied(child)
+		}
+	case []any:
+		for i, child := range val {
+			val[i] = decodeLastApplied(child)
+		}
+	}
+	return v
 }
 
 func decodeJSON(s string) (any, error) {
