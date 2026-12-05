@@ -5,7 +5,21 @@
     {
       "description": "Go module updates ship in the binary: use the deps type so release-please lists them under Dependencies and opens a release PR",
       "matchManagers": ["gomod"],
-      "commitMessagePrefix": "deps:"
+      "commitMessagePrefix": "deps:",
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "govulncheck is a CI-only go.mod tool and its modules never ship in the binary: use ci(deps) so release-please does not open a release PR",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": [
+        "golang.org/x/vuln",
+        "golang.org/x/tools",
+        "golang.org/x/mod",
+        "golang.org/x/sync",
+        "golang.org/x/telemetry"
+      ],
+      "commitMessagePrefix": "ci(deps):",
+      "minimumReleaseAge": "7 days"
     }
   ]
 }
