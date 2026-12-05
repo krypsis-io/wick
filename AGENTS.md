@@ -15,7 +15,10 @@ These rules apply to every agent that works in this repository, in an interactiv
 make build   # CGO_ENABLED=0 go build -o wick ./cmd/wick
 make test    # go test -race ./...
 make lint    # golangci-lint run --timeout=5m
+make e2e     # go test -tags e2e ./test/e2e
 ```
+
+- `make e2e` needs `kind`, `kubectl` and Docker. It creates its own kind cluster and kubeconfig, and deletes them at the end.
 
 - Run `make test` and `make lint` before each commit. CI also runs tests on Linux, macOS and Windows, plus govulncheck, Trivy and Semgrep.
 - Build a fresh binary for tests that run `wick`. The `./wick` file in the repository root can be out of date.
