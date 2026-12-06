@@ -1,0 +1,544 @@
+[
+  {
+    "command": "kubectl get pods",
+    "method": "GET",
+    "path": "/api?timeout=32s",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get pods",
+    "method": "GET",
+    "path": "/apis?timeout=32s",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get pods",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods?limit=500",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get pods -A",
+    "method": "GET",
+    "path": "/api/v1/pods?limit=500",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get pods -w",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods?limit=500",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get pods -w",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods?resourceVersion=722&watch=true",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get pod web -o yaml",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get secret",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets?limit=500",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get secret db -o yaml",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets/db",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get nodes",
+    "method": "GET",
+    "path": "/api/v1/nodes?limit=500",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get namespaces",
+    "method": "GET",
+    "path": "/api/v1/namespaces?limit=500",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl describe pod web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl describe pod web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/events?fieldSelector=involvedObject.name%3Dweb%2CinvolvedObject.namespace%3Ddefault%2CinvolvedObject.uid%3D49e0bd36-68fd-487b-b569-ddee5f20fa3e&limit=500",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl logs web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl logs web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web/log?container=web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl logs -f web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl logs -f web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web/log?container=web&follow=true",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl explain pods",
+    "method": "GET",
+    "path": "/openapi/v3?timeout=32s",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl explain pods",
+    "method": "GET",
+    "path": "/openapi/v3/api/v1?hash=8F5F21DFCD465B067ED095B213D5695C2424C01AC732DEC7C1D767B196C545F4AFFE76D518B72E08FD924EE97E72DF1D115C995389B119BBEFCFE9060BF428CF&timeout=32s",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl version",
+    "method": "GET",
+    "path": "/version?timeout=32s",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl auth can-i get pods",
+    "method": "GET",
+    "path": "/api/v1",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl auth can-i get pods",
+    "method": "POST",
+    "path": "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl auth can-i --list",
+    "method": "POST",
+    "path": "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl auth whoami",
+    "method": "POST",
+    "path": "/apis/authentication.k8s.io/v1/selfsubjectreviews",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get --raw /healthz",
+    "method": "GET",
+    "path": "/healthz",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl get --raw /metrics",
+    "method": "GET",
+    "path": "/metrics",
+    "want": "deny",
+    "message": "/metrics is denied"
+  },
+  {
+    "command": "kubectl get --raw /livez",
+    "method": "GET",
+    "path": "/livez",
+    "want": "deny",
+    "message": "health check path is denied"
+  },
+  {
+    "command": "kubectl get --raw /readyz",
+    "method": "GET",
+    "path": "/readyz",
+    "want": "deny",
+    "message": "health check path is denied"
+  },
+  {
+    "command": "kubectl apply --dry-run=server -f pod.yaml",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/dry",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl apply --dry-run=server -f pod.yaml",
+    "method": "POST",
+    "path": "/api/v1/namespaces/default/pods?dryRun=All&fieldManager=kubectl-client-side-apply&fieldValidation=Strict",
+    "want": "deny",
+    "message": "dry-run requests are denied"
+  },
+  {
+    "command": "kubectl create configmap cm --dry-run=server",
+    "method": "POST",
+    "path": "/api/v1/namespaces/default/configmaps?dryRun=All&fieldManager=kubectl-create&fieldValidation=Strict",
+    "want": "deny",
+    "message": "dry-run requests are denied"
+  },
+  {
+    "command": "kubectl create configmap cm",
+    "method": "POST",
+    "path": "/api/v1/namespaces/default/configmaps?fieldManager=kubectl-create&fieldValidation=Strict",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "kubectl patch configmap cm",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/configmaps/cm",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl patch configmap cm",
+    "method": "PATCH",
+    "path": "/api/v1/namespaces/default/configmaps/cm?fieldManager=kubectl-patch",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "kubectl delete configmap cm",
+    "method": "DELETE",
+    "path": "/api/v1/namespaces/default/configmaps/cm",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "kubectl delete configmap cm",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/configmaps/cm",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl create deployment d",
+    "method": "POST",
+    "path": "/apis/apps/v1/namespaces/default/deployments?fieldManager=kubectl-create&fieldValidation=Strict",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "kubectl scale deployment d",
+    "method": "GET",
+    "path": "/apis/apps/v1/namespaces/default/deployments/d",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl scale deployment d",
+    "method": "PATCH",
+    "path": "/apis/apps/v1/namespaces/default/deployments/d/scale",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "kubectl delete deployment d",
+    "method": "DELETE",
+    "path": "/apis/apps/v1/namespaces/default/deployments/d",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "kubectl delete deployment d",
+    "method": "GET",
+    "path": "/apis/apps/v1/namespaces/default/deployments/d",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl attach web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl attach web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web/attach?container=web&stderr=true&stdout=true",
+    "want": "deny",
+    "message": "pods/attach is denied"
+  },
+  {
+    "command": "kubectl port-forward web 18003:80",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl port-forward web 18003:80",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web/portforward",
+    "want": "deny",
+    "message": "pods/portforward is denied"
+  },
+  {
+    "command": "kubectl cp web:/etc/hostname hostname",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl cp web:/etc/hostname hostname",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web/exec?command=tar&command=cf&command=-&command=%2Fetc%2Fhostname&container=web&stderr=true&stdout=true",
+    "want": "deny",
+    "message": "pods/exec is denied"
+  },
+  {
+    "command": "kubectl get --raw /api/v1/nodes/NODE/proxy/pods",
+    "method": "GET",
+    "path": "/api/v1/nodes/wick-policy-rec-control-plane/proxy/pods",
+    "want": "deny",
+    "message": "*/proxy is denied"
+  },
+  {
+    "command": "kubectl create token default",
+    "method": "POST",
+    "path": "/api/v1/namespaces/default/serviceaccounts/default/token",
+    "want": "deny",
+    "message": "serviceaccounts/token is denied"
+  },
+  {
+    "command": "kubectl get csr",
+    "method": "GET",
+    "path": "/apis/certificates.k8s.io/v1/certificatesigningrequests?limit=500",
+    "want": "deny",
+    "message": "certificatesigningrequests is denied"
+  },
+  {
+    "command": "kubectl certificate approve c",
+    "method": "GET",
+    "path": "/apis/certificates.k8s.io/v1/certificatesigningrequests/c",
+    "want": "deny",
+    "message": "certificatesigningrequests is denied"
+  },
+  {
+    "command": "kubectl exec web -- true",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "want": "allow"
+  },
+  {
+    "command": "kubectl exec web -- true",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web/exec?command=true&container=web&stderr=true&stdout=true",
+    "want": "deny",
+    "message": "pods/exec is denied"
+  },
+  {
+    "command": "helm list",
+    "method": "GET",
+    "path": "/version",
+    "want": "allow"
+  },
+  {
+    "command": "helm list",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets?labelSelector=owner%3Dhelm",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm list -A",
+    "method": "GET",
+    "path": "/api/v1/secrets?labelSelector=owner%3Dhelm",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm status web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets?labelSelector=name%3Dweb%2Cowner%3Dhelm",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm history web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets?labelSelector=name%3Dweb%2Cowner%3Dhelm",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm get values web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets?labelSelector=name%3Dweb%2Cowner%3Dhelm",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets?labelSelector=name%3Dweb%2Cowner%3Dhelm",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "GET",
+    "path": "/openapi/v3/apis/apps/v1?hash=D9D93953F83C7ECEC5A3BCA62C248FE868C25B4229AFA851964E016FCC38EB417D1D44132C9AFD505FA2689A4DD771836451FA70D415FC03658CB8EC99320524&timeout=32s",
+    "want": "allow"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/serviceaccounts/web-chart",
+    "want": "allow"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/services/web-chart",
+    "want": "allow"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "GET",
+    "path": "/apis/apps/v1/namespaces/default/deployments/web-chart",
+    "want": "allow"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "POST",
+    "path": "/api/v1/namespaces/default/secrets",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "PATCH",
+    "path": "/api/v1/namespaces/default/serviceaccounts/web-chart?fieldManager=helm&fieldValidation=Strict&force=false",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "PATCH",
+    "path": "/api/v1/namespaces/default/services/web-chart?fieldManager=helm&fieldValidation=Strict&force=false",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "PATCH",
+    "path": "/apis/apps/v1/namespaces/default/deployments/web-chart?fieldManager=helm&fieldValidation=Strict&force=false",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "helm install web chart",
+    "method": "PUT",
+    "path": "/api/v1/namespaces/default/secrets/sh.helm.release.v1.web.v1",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm status web (installed)",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets?labelSelector=name%3Dweb%2Cowner%3Dhelm",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm status web (installed)",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/serviceaccounts/web-chart?includeObject=Object",
+    "want": "allow"
+  },
+  {
+    "command": "helm status web (installed)",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/services/web-chart?includeObject=Object",
+    "want": "allow"
+  },
+  {
+    "command": "helm status web (installed)",
+    "method": "GET",
+    "path": "/apis/apps/v1/namespaces/default/deployments/web-chart?includeObject=Object",
+    "want": "allow"
+  },
+  {
+    "command": "helm status web (installed)",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods?includeObject=Object&labelSelector=app.kubernetes.io%2Finstance%3Dweb%2Capp.kubernetes.io%2Fname%3Dchart",
+    "want": "allow"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets?labelSelector=name%3Dweb%2Cowner%3Dhelm",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "PUT",
+    "path": "/api/v1/namespaces/default/secrets/sh.helm.release.v1.web.v1",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/services/web-chart",
+    "want": "allow"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "GET",
+    "path": "/apis/apps/v1/namespaces/default/deployments/web-chart",
+    "want": "allow"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/serviceaccounts/web-chart",
+    "want": "allow"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "DELETE",
+    "path": "/api/v1/namespaces/default/services/web-chart",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "DELETE",
+    "path": "/apis/apps/v1/namespaces/default/deployments/web-chart",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "DELETE",
+    "path": "/api/v1/namespaces/default/serviceaccounts/web-chart",
+    "want": "deny",
+    "message": "the proxy is read-only"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/secrets/sh.helm.release.v1.web.v1",
+    "want": "deny",
+    "message": "Helm is not supported"
+  },
+  {
+    "command": "helm uninstall web",
+    "method": "DELETE",
+    "path": "/api/v1/namespaces/default/secrets/sh.helm.release.v1.web.v1",
+    "want": "deny",
+    "message": "Helm is not supported"
+  }
+]

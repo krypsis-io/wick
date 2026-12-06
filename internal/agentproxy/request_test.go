@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -75,6 +76,11 @@ func TestParseRequest(t *testing.T) {
 		{"POST", "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews?dryRun=All", Request{Verb: "create", IsResource: true, Group: "authorization.k8s.io", Version: "v1", Resource: "selfsubjectaccessreviews", DryRun: true}},
 		{"POST", "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", Request{Verb: "create", IsResource: true, Group: "authorization.k8s.io", Version: "v1", Resource: "selfsubjectaccessreviews"}},
 		{"PATCH", "/api/v1/namespaces/payments/pods/web?dryRun=", Request{Verb: "patch", IsResource: true, Version: "v1", Namespace: "payments", Resource: "pods", Name: "web", DryRun: true}},
+
+		{"GET", "/api/v1/namespaces/payments/secrets?labelSelector=name%3Dweb%2Cowner%3Dhelm", Request{Verb: "list", IsResource: true, Version: "v1", Namespace: "payments", Resource: "secrets", LabelSelector: []string{"name=web,owner=helm"}}},
+		{"GET", "/api/v1/namespaces/payments/pods?fieldSelector=metadata.name%3Dweb&watch=true", Request{Verb: "watch", IsResource: true, Version: "v1", Namespace: "payments", Resource: "pods", FieldSelector: []string{"metadata.name=web"}}},
+		{"GET", "/api/v1/pods?fieldSelector=a%3Db&labelSelector=c&fieldSelector=d%3De&labelSelector=", Request{Verb: "list", IsResource: true, Version: "v1", Resource: "pods", LabelSelector: []string{"c", ""}, FieldSelector: []string{"a=b", "d=e"}}},
+		{"GET", "/version?labelSelector=x", Request{Verb: "get", LabelSelector: []string{"x"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.target, func(t *testing.T) {
@@ -88,7 +94,8 @@ func TestParseRequest(t *testing.T) {
 			}
 			want := tt.want
 			want.Path = u.Path
-			if *got != want {
+			want.Method = tt.method
+			if !reflect.DeepEqual(*got, want) {
 				t.Errorf("got  %+v\nwant %+v", *got, want)
 			}
 		})
