@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/krypsis-io/wick/detect"
+	"github.com/krypsis-io/wick/format"
 	"github.com/krypsis-io/wick/internal/agentproxy"
 	"github.com/krypsis-io/wick/redact"
 )
@@ -110,6 +111,40 @@ func (p *proxy) kubectl(args ...string) (stdout, stderr string, err error) {
 // print every string in keep, and print no secret on stdout or stderr.
 func checkProxySample(t *testing.T, p *proxy, secrets []secret, keep []string, args ...string) string {
 	t.Helper()
+	stdout := runProxySample(t, p, secrets, args...)
+	for _, k := range missing(stdout, keep) {
+		t.Errorf("the output does not contain %q:\n%s", k, stdout)
+	}
+	return stdout
+}
+
+// checkProxySampleUntil is checkProxySample for a state that the cluster
+// shows only some of the time. It runs kubectl until the output has every
+// string in keep, or until the timeout ends. Every attempt must succeed and
+// print no secret.
+func checkProxySampleUntil(t *testing.T, timeout time.Duration, p *proxy, secrets []secret, keep []string, args ...string) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		stdout := runProxySample(t, p, secrets, args...)
+		lost := missing(stdout, keep)
+		if t.Failed() || len(lost) == 0 {
+			return stdout
+		}
+		if time.Now().After(deadline) {
+			for _, k := range lost {
+				t.Errorf("the output does not contain %q in %s:\n%s", k, timeout, stdout)
+			}
+			return stdout
+		}
+		time.Sleep(pollStep)
+	}
+}
+
+// runProxySample runs kubectl through the proxy once. The command must
+// succeed, print something, and print no secret on stdout or stderr.
+func runProxySample(t *testing.T, p *proxy, secrets []secret, args ...string) string {
+	t.Helper()
 	stdout, stderr, err := p.kubectl(args...)
 	if err != nil {
 		t.Fatalf("kubectl %s: %v: %s", strings.Join(args, " "), err, stderr)
@@ -122,13 +157,40 @@ func checkProxySample(t *testing.T, p *proxy, secrets []secret, keep []string, a
 			t.Errorf("%s%s", leakPrefix, s.class)
 		}
 	}
+	return stdout
+}
+
+// missing returns the strings in keep that the output does not contain. Runs
+// of white space count as one space.
+func missing(stdout string, keep []string) []string {
 	flat := squash(stdout)
+	var out []string
 	for _, k := range keep {
 		if !strings.Contains(flat, k) {
-			t.Errorf("the output does not contain %q:\n%s", k, stdout)
+			out = append(out, k)
 		}
 	}
-	return stdout
+	return out
+}
+
+// awsKeyID returns an AWS access key ID that the detector of the proxy
+// reports. The rule rejects some random values, such as values with low
+// entropy.
+func awsKeyID(t *testing.T) string {
+	t.Helper()
+	detector, err := detect.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	detector.DisableRules([]string{"ipv4", "ipv6"})
+	for range 100 {
+		key := "AKIA" + randFrom(base32, 16)
+		if out, _ := format.ProcessPlain(key, detector, redact.Redacted); !strings.Contains(out, key) {
+			return key
+		}
+	}
+	t.Fatal("the detector reported none of 100 generated AWS key IDs")
+	return ""
 }
 
 func TestKubectlThroughProxy(t *testing.T) {
@@ -170,7 +232,9 @@ func TestKubectlThroughProxy(t *testing.T) {
 		}
 	})
 	t.Run("get pods table", func(t *testing.T) {
-		checkProxySample(t, p, fixtures.podSecrets, []string{"NAME", pod}, "get", "pods", "-n", namespace, "-o", "wide")
+		// The pod shows CrashLoopBackOff only between its restarts.
+		checkProxySampleUntil(t, 2*time.Minute, p, fixtures.podSecrets, []string{"NAME", "STATUS", pod, "CrashLoopBackOff"},
+			"get", "pods", "-n", namespace, "-o", "wide")
 	})
 	t.Run("get pod json", func(t *testing.T) {
 		checkProxySample(t, p, fixtures.podSecrets,
@@ -196,7 +260,7 @@ func TestKubectlThroughProxy(t *testing.T) {
 // A CRD schema can hold a credential in a default. The proxy must redact it
 // in the OpenAPI document, and kubectl explain must still work.
 func TestProxyExplain(t *testing.T) {
-	credential := "AKIA" + randFrom(base32, 16)
+	credential := awsKeyID(t)
 	crd, err := json.Marshal(map[string]any{
 		"apiVersion": "apiextensions.k8s.io/v1",
 		"kind":       "CustomResourceDefinition",
