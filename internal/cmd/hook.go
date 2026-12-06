@@ -336,9 +336,16 @@ func failedResponse(kind hookTool, resp json.RawMessage) json.RawMessage {
 			if json.Unmarshal(block["resource"], &res) != nil || res == nil {
 				return failedString
 			}
-			if _, ok := res["text"]; ok {
-				res["text"] = failedString
-				block["resource"] = mustJSON(res)
+			for _, key := range []string{"text", "uri"} {
+				if _, ok := res[key]; ok {
+					res[key] = failedString
+				}
+			}
+			block["resource"] = mustJSON(res)
+			blocks[i] = mustJSON(block)
+		case "resource_link":
+			if _, ok := block["uri"]; ok {
+				block["uri"] = failedString
 				blocks[i] = mustJSON(block)
 			}
 		}
@@ -406,9 +413,31 @@ func redactBashResponse(resp json.RawMessage, redact func(string) string) (json.
 	return mustJSON(fields), changed, nil
 }
 
+// redactFields redacts the string fields of m that are named in keys. A
+// field that is missing is skipped. A field that is not a string is an error.
+func redactFields(m map[string]json.RawMessage, redact func(string) string, keys ...string) (bool, error) {
+	changed := false
+	for _, key := range keys {
+		raw, ok := m[key]
+		if !ok {
+			continue
+		}
+		v, c, ok := redactString(raw, redact)
+		if !ok {
+			return false, fmt.Errorf("%s is not a string", key)
+		}
+		if c {
+			m[key] = v
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
 // redactMCPResponse redacts an MCP tool response: a string, or an array of
-// content blocks. It redacts the text of text blocks and the resource.text of
-// embedded resource blocks, and keeps the other blocks as they are.
+// content blocks. It redacts the text of text blocks, the text and uri of
+// embedded resource blocks and the uri of resource links, and keeps the other
+// blocks as they are. A resource blob is base64 and is not decoded.
 func redactMCPResponse(resp json.RawMessage, redact func(string) string) (json.RawMessage, bool, error) {
 	if v, changed, ok := redactString(resp, redact); ok {
 		return v, changed, nil
@@ -442,17 +471,21 @@ func redactMCPResponse(resp json.RawMessage, redact func(string) string) (json.R
 			if err := json.Unmarshal(block["resource"], &res); err != nil || res == nil {
 				return nil, false, fmt.Errorf("mcp tool_response block %d has no resource object", i)
 			}
-			raw, ok := res["text"]
-			if !ok {
-				continue
-			}
-			v, c, ok := redactString(raw, redact)
-			if !ok {
-				return nil, false, fmt.Errorf("mcp tool_response block %d resource text is not a string", i)
+			c, err := redactFields(res, redact, "text", "uri")
+			if err != nil {
+				return nil, false, fmt.Errorf("mcp tool_response block %d resource: %w", i, err)
 			}
 			if c {
-				res["text"] = v
 				block["resource"] = mustJSON(res)
+				blocks[i] = mustJSON(block)
+				changed = true
+			}
+		case "resource_link":
+			c, err := redactFields(block, redact, "uri")
+			if err != nil {
+				return nil, false, fmt.Errorf("mcp tool_response block %d: %w", i, err)
+			}
+			if c {
 				blocks[i] = mustJSON(block)
 				changed = true
 			}

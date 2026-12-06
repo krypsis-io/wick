@@ -353,6 +353,25 @@ func TestClaudeCodeHook_MCPResource(t *testing.T) {
 	}
 }
 
+// A URI can carry a secret, such as a token in a query string.
+func TestClaudeCodeHook_MCPResourceURI(t *testing.T) {
+	hookEnv(t, "")
+	secret := randomAWSKeyID(t)
+	in := []byte(`{"tool_name":"mcp__x__y","tool_response":[` +
+		`{"type":"resource","resource":{"uri":"https://h.example/?key=` + secret + `","text":"ok"}},` +
+		`{"type":"resource_link","uri":"https://h.example/?key=` + secret + `","name":"report"}]}`)
+	out, err := claudeCodeHook(in, nil, testRedactor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 || bytes.Contains(out, []byte(secret)) {
+		t.Fatalf("output %q, want the URIs redacted", out)
+	}
+	if !bytes.Contains(out, []byte(`report`)) {
+		t.Errorf("the resource link name changed:\n%s", out)
+	}
+}
+
 func TestClaudeCodeHook_Deadline(t *testing.T) {
 	hookEnv(t, "")
 	secret := randomAWSKeyID(t)
@@ -460,8 +479,8 @@ func TestClaudeCodeHook_Failures(t *testing.T) {
 		{"MCP block is not an object", []byte(`{"tool_name":"mcp__x__y","tool_response":["` + secret + `"]}`), nil, testRedactor, stringFailed},
 		{"MCP text is not a string", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"text","text":{"v":"` + secret + `"}}]}`), nil, testRedactor, `[{"text":"[wick: redaction failed]","type":"text"}]`},
 		{"MCP resource is not an object", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":"` + secret + `"}]}`), nil, testRedactor, stringFailed},
-		{"MCP resource text is not a string", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":{"uri":"a","text":["` + secret + `"]}}]}`), nil, testRedactor, `[{"resource":{"text":"[wick: redaction failed]","uri":"a"},"type":"resource"}]`},
-		{"MCP resource detector error", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":{"uri":"a","text":"` + secret + `"}}]}`), nil, buildErr, `[{"resource":{"text":"[wick: redaction failed]","uri":"a"},"type":"resource"}]`},
+		{"MCP resource text is not a string", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":{"uri":"a","text":["` + secret + `"]}}]}`), nil, testRedactor, `[{"resource":{"text":"[wick: redaction failed]","uri":"[wick: redaction failed]"},"type":"resource"}]`},
+		{"MCP resource detector error", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":{"uri":"a","text":"` + secret + `"}}]}`), nil, buildErr, `[{"resource":{"text":"[wick: redaction failed]","uri":"[wick: redaction failed]"},"type":"resource"}]`},
 		{"Bash detector error", []byte(bashIn), nil, buildErr, bashFailed},
 		{"MCP string detector error", []byte(mcpString), nil, buildErr, stringFailed},
 		{"Bash string response detector error", []byte(`{"tool_name":"Bash","tool_response":"Error: key ` + secret + `"}`), nil, buildErr, bashFailed},
