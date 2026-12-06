@@ -265,6 +265,7 @@ func (p *protector) object(v any, path []any, secret bool) {
 	if kind, _ := obj["kind"].(string); secret || kind == "SecretList" {
 		p.maskItems(obj, path)
 	}
+	p.nestedSecrets(obj, join(path))
 	p.keep(obj, "kind", path)
 	p.keep(obj, "apiVersion", path)
 	md, ok := obj["metadata"].(map[string]any)
@@ -283,6 +284,42 @@ func (p *protector) object(v any, path []any, secret bool) {
 					p.keep(m, key, join(mdPath, "ownerReferences", i))
 				}
 			}
+		}
+	}
+}
+
+// nestedSecrets applies the Secret rule to every Secret and SecretList at any
+// depth under v, such as a SecretList in the status of a custom resource.
+// format.ProcessJSON knows only objects with kind Secret, and the items of a
+// SecretList have no kind. path is the path of v. The function appends to it
+// and restores it, and the mask functions copy it.
+func (p *protector) nestedSecrets(v any, path []any) {
+	visit := func(child any, step any) {
+		switch c := child.(type) {
+		case map[string]any:
+			path = append(path, step)
+			switch kind, _ := c["kind"].(string); kind {
+			case "Secret":
+				p.maskSecret(c, path)
+			case "SecretList":
+				p.maskItems(c, path)
+			}
+			p.nestedSecrets(c, path)
+			path = path[:len(path)-1]
+		case []any:
+			path = append(path, step)
+			p.nestedSecrets(c, path)
+			path = path[:len(path)-1]
+		}
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		for key, child := range val {
+			visit(child, key)
+		}
+	case []any:
+		for i, child := range val {
+			visit(child, i)
 		}
 	}
 }

@@ -328,6 +328,13 @@ func TestSecretKindSources(t *testing.T) {
 		"a list in a list item":                  map[string]any{"kind": "List", "items": []any{map[string]any{"kind": "SecretList", "items": []any{secret}}}},
 		"items that are not an array in an item": map[string]any{"kind": "List", "items": []any{map[string]any{"kind": "SecretList", "items": map[string]any{"a": secret}}}},
 		"a list in a list item of a SecretList":  map[string]any{"kind": "SecretList", "items": []any{map[string]any{"items": []any{map[string]any{"items": []any{secret}}}}}},
+		"a SecretList in the status of a custom resource": map[string]any{
+			"kind": "Widget", "apiVersion": "example.com/v1", "metadata": map[string]any{"name": "a"},
+			"status": map[string]any{"copies": []any{map[string]any{"kind": "SecretList", "items": []any{secret}}}},
+		},
+		"a SecretList with items that are not an array in a custom resource": map[string]any{
+			"kind": "Widget", "status": map[string]any{"copies": map[string]any{"kind": "SecretList", "items": map[string]any{"a": secret}}},
+		},
 	}
 	for name, body := range nested {
 		t.Run(name, func(t *testing.T) {
