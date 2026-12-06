@@ -3,6 +3,7 @@ package cmd
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,16 +131,45 @@ func writeTestFile(t *testing.T, path, content string) {
 
 // randomAWSKeyID returns a new AWS access key ID for each run. A fixed
 // realistic key in the source looks like a leaked credential to secret
-// scanners.
+// scanners. The aws-access-token rule ignores matches with an entropy below
+// 3, so a key that is too repetitive is generated again.
 func randomAWSKeyID(t *testing.T) string {
 	t.Helper()
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
+	for {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		for i := range b {
+			b[i] = alphabet[int(b[i])%len(alphabet)]
+		}
+		if key := "AKIA" + string(b); shannonEntropy(key) >= 3.5 {
+			return key
+		}
 	}
-	for i := range b {
-		b[i] = alphabet[int(b[i])%len(alphabet)]
+}
+
+func shannonEntropy(s string) float64 {
+	counts := map[rune]int{}
+	for _, r := range s {
+		counts[r]++
 	}
-	return "AKIA" + string(b)
+	var h float64
+	for _, c := range counts {
+		p := float64(c) / float64(len(s))
+		h -= p * math.Log2(p)
+	}
+	return h
+}
+
+func TestRandomAWSKeyIDMeetsTheEntropyThreshold(t *testing.T) {
+	if got := shannonEntropy("AKIAAAAAAAAAAAAAAAAA"); got >= 3 {
+		t.Fatalf("shannonEntropy of a repetitive key = %.2f, want below 3", got)
+	}
+	for range 10000 {
+		if key := randomAWSKeyID(t); shannonEntropy(key) < 3.5 {
+			t.Fatalf("randomAWSKeyID() = %q with entropy %.2f, want at least 3.5", key, shannonEntropy(key))
+		}
+	}
 }
