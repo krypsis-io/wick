@@ -204,6 +204,12 @@ The in-flight limit comes from a benchmark with a list of 10k items (5000 pods a
 - `--audit FILE` writes one JSON line for each request, with no values. The first line records the SHA-256 hash of the policy file in use.
 - When the agent exits, `wick run` prints the request, denied and redacted counts on stderr. With 0 requests, it prints a notice that the agent did not use the proxy and may have used the real kubeconfig.
 - `KUBECACHEDIR` points at a session directory that `wick` removes at exit. kubectl support for this variable is not yet tested.
+- The stderr of a kubeconfig exec plugin goes to the stderr of `wick` unchanged, because login prompts need it. The identity check runs before the agent starts, so a login prompt at start does not compete with the agent for the terminal. The start waits for the identity check for at most 2 minutes, or until a signal arrives, and then exits 2. client-go runs the plugin without a context, so `wick` cannot stop it. A Ctrl-C from the terminal reaches the plugin too, because it is in the same process group. Otherwise the plugin runs until it exits.
+- `wick run` and `wick proxy` drop all client-go log output. After an upstream 401, client-go logs the error of the credential refresh, and that error can quote the output of an exec plugin. The proxy already reports upstream failures to the agent with fixed or redacted text.
+- With `--save-tokens`, the key comes from the system keychain only. The agent can read the environment and the command line of `wick`, so `--key` and `WICK_KEY` do not apply. The agent runs as the same user, so it can still run `wick --rehydrate --token-file FILE` with the key from the keychain. This is a deliberate bypass, like the use of the real kubeconfig.
+- `wick` ignores SIGINT and SIGQUIT, because the terminal sends them to the agent directly. A SIGINT or SIGQUIT sent to the PID of `wick` alone does not reach the agent.
+- A SIGKILL of `wick` leaves the session directory, with a token and a CA that no longer work, and the agent keeps running. Access fails closed.
+- In proxy mode, the `style` key of the global configuration does not apply. Every value becomes the standard placeholder, or a token with `--tokenize`. The `hash` style gives the same unkeyed hash for the same value, so the agent could confirm a guess of a weak value.
 
 ## Packaging
 

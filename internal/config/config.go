@@ -92,6 +92,9 @@ type ProxyOptions struct {
 //     pattern with a replacement is renamed.
 //   - The kubernetes-secret rule is never disabled.
 //   - The ipv4 and ipv6 rules are disabled unless opts.RedactIPs is set.
+//   - The style is always redacted. The hash style gives the same unkeyed
+//     placeholder for the same value, so an agent could confirm a guess of a
+//     weak value.
 //
 // LoadProxy writes one line to notice for each setting that it ignores. A nil
 // notice discards the lines.
@@ -116,6 +119,11 @@ func LoadProxy(opts ProxyOptions, notice io.Writer) (*Config, error) {
 			return nil, err
 		}
 	}
+
+	if cfg.Style != "redacted" && cfg.Style != "" {
+		_, _ = fmt.Fprintf(notice, "wick: proxy mode ignores style %q and uses [REDACTED]\n", cfg.Style)
+	}
+	cfg.Style = "redacted"
 
 	if slices.Contains(cfg.DisableRules, detect.KubernetesSecretRuleID) {
 		cfg.DisableRules = slices.DeleteFunc(cfg.DisableRules, func(id string) bool {

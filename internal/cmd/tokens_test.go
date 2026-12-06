@@ -20,6 +20,27 @@ import (
 func TestMain(m *testing.M) {
 	// Never touch the keychain of the machine that runs the tests.
 	keyring.MockInit()
+	// Some tests run the test binary as wick or as an agent.
+	switch {
+	case os.Getenv(helperWickEnv) == "1":
+		rootCmd.SetArgs(os.Args[1:])
+		Execute()
+	case os.Getenv(helperAgentEnv) != "":
+		os.Exit(agentHelper(os.Getenv(helperAgentEnv)))
+	case os.Getenv(helperPluginEnv) == "hang":
+		// A plugin that waits for a login that never comes. The test ends it
+		// with a release file: on Windows a running process keeps its files
+		// in use, so the test cannot remove its temporary directory.
+		release := os.Getenv(helperPluginReleaseEnv)
+		for range 100 {
+			if _, err := os.Stat(release); err == nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		_ = os.WriteFile(release+".done", nil, 0o600)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
