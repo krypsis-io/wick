@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -61,6 +63,13 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Printf(`{"apiVersion":"client.authentication.k8s.io/v1","kind":%q,"status":{"token":"x"}}`, "Kind"+value)
 		os.Exit(0)
+	case "hang":
+		// Stand for a plugin that waits for input that never comes.
+		if err := os.WriteFile(os.Getenv(pluginStateEnv), nil, 0o600); err != nil {
+			os.Exit(1)
+		}
+		time.Sleep(20 * time.Second)
+		os.Exit(1)
 	case "fail":
 		fmt.Println("plugin stdout " + value)
 		fmt.Fprintln(os.Stderr, "plugin stderr "+value)
@@ -512,9 +521,12 @@ func TestMalformedPath(t *testing.T) {
 
 func TestPolicyDeny(t *testing.T) {
 	rec := &recorder{}
+	var mu sync.Mutex
 	var seen []Request
 	policy := func(r *Request) Decision {
+		mu.Lock()
 		seen = append(seen, *r)
+		mu.Unlock()
 		if r.Subresource == "exec" {
 			return Decision{Message: "wick: pods/exec is denied by agent policy"}
 		}
@@ -531,6 +543,8 @@ func TestPolicyDeny(t *testing.T) {
 	if n := rec.count(); n != 0 {
 		t.Errorf("the upstream received %d requests, want 0", n)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if len(seen) != 2 || seen[0].Verb != "create" || seen[0].Resource != "pods" || seen[0].Namespace != "payments" {
 		t.Errorf("the policy received %+v", seen)
 	}
@@ -755,7 +769,10 @@ func TestSessionCloseEndsWatch(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- s.Close() }()
 	select {
-	case <-closed:
+	case err := <-closed:
+		if err != nil {
+			t.Errorf("Close: %v", err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Close did not return while a watch was open")
 	}
@@ -763,5 +780,150 @@ func TestSessionCloseEndsWatch(t *testing.T) {
 	case <-upstreamDone:
 	case <-time.After(10 * time.Second):
 		t.Error("the upstream watch is still open after Close")
+	}
+	bodyDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		close(bodyDone)
+	}()
+	select {
+	case <-bodyDone:
+	case <-time.After(10 * time.Second):
+		t.Error("the agent watch stream is still open after Close")
+	}
+}
+
+// Headers on an upstream 1xx response, such as 103 Early Hints, would reach
+// the agent before the response stage.
+func TestInformationalResponseNotForwarded(t *testing.T) {
+	hint := randomToken(t)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Hint", hint)
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("X-Hint")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[]}`)
+	})
+	s := startSession(t, Config{Upstream: startUpstream(t, handler, &clientcmdapi.AuthInfo{Token: randomToken(t)})})
+
+	var mu sync.Mutex
+	var informational []string
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, header textproto.MIMEHeader) error {
+		mu.Lock()
+		defer mu.Unlock()
+		informational = append(informational, fmt.Sprintf("%d %v", code, header))
+		return nil
+	}}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), "GET", "https://"+s.Addr()+"/api/v1/pods", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Token())
+	resp, err := sessionClient(t, s).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status code = %d, want 200; body: %s", resp.StatusCode, body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(informational) != 0 {
+		t.Errorf("the agent received informational responses: %q", informational)
+	}
+}
+
+// Trailer values arrive after the response stage has run, so the proxy drops
+// them.
+func TestTrailersNotForwarded(t *testing.T) {
+	value := randomToken(t)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Trailer", "X-Leak")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[]}`)
+		w.Header().Set("X-Leak", value)
+		w.Header().Set(http.TrailerPrefix+"X-Unannounced", value)
+	})
+	s := startSession(t, Config{Upstream: startUpstream(t, handler, &clientcmdapi.AuthInfo{Token: randomToken(t)})})
+
+	req, err := http.NewRequest("GET", "https://"+s.Addr()+"/api/v1/pods", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Token())
+	resp, err := sessionClient(t, s).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status code = %d, want 200; body: %s", resp.StatusCode, body)
+	}
+	if len(resp.Trailer) != 0 {
+		t.Errorf("the agent received trailers: %v", resp.Trailer)
+	}
+	for k, v := range resp.Header {
+		if strings.Contains(strings.Join(v, ","), value) {
+			t.Errorf("header %s carries the trailer value", k)
+		}
+	}
+}
+
+// A Connection header that names Accept must not remove the JSON Accept
+// header that the proxy sends upstream.
+func TestAcceptSurvivesConnectionHeader(t *testing.T) {
+	rec := &recorder{}
+	s := startSession(t, Config{Upstream: bearerUpstream(t, rec)})
+	if got := do(t, s, "GET", "/api/v1/pods", "Accept", "application/vnd.kubernetes.protobuf", "Connection", "Accept"); got.code != http.StatusOK {
+		t.Fatalf("status code = %d, want 200; body: %s", got.code, got.body)
+	}
+	if got := rec.last(t).Header.Get("Accept"); !strings.Contains(got, "application/json") || strings.Contains(got, "protobuf") {
+		t.Errorf("upstream Accept = %q", got)
+	}
+}
+
+// A kubeconfig exec plugin runs without the request context. Close must not
+// wait for a plugin that never ends.
+func TestSessionCloseWithStalledExecPlugin(t *testing.T) {
+	old := closeWait
+	closeWait = 500 * time.Millisecond
+	t.Cleanup(func() { closeWait = old })
+
+	state := filepath.Join(t.TempDir(), "plugin-started")
+	user := execUser("hang", randomToken(t))
+	user.Exec.Env = append(user.Exec.Env, clientcmdapi.ExecEnvVar{Name: pluginStateEnv, Value: state})
+	s := startSession(t, Config{Upstream: startUpstream(t, &recorder{}, user)})
+
+	go func() {
+		req, err := http.NewRequest("GET", "https://"+s.Addr()+"/api/v1/pods", nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+s.Token())
+		if resp, err := sessionClient(t, s).Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(state); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the exec plugin did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	start := time.Now()
+	err := s.Close()
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("Close took %s with a stalled exec plugin", took)
+	}
+	if err == nil {
+		t.Error("Close returned no error while a request was still running")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sync/atomic"
 
@@ -105,6 +106,8 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 // request context.
 type flow struct {
 	request *Request
+	// accept is the rewritten Accept header for the upstream request.
+	accept string
 	// reachedNetwork is true when the request passed every credential
 	// wrapper and went to the network transport.
 	reachedNetwork atomic.Bool
@@ -142,11 +145,29 @@ func (m *networkMark) RoundTrip(r *http.Request) (*http.Response, error) {
 	if f := flowFrom(r.Context()); f != nil {
 		f.reachedNetwork.Store(true)
 	}
-	resp, err := m.next.RoundTrip(r)
+	// The reverse proxy forwards 1xx responses, such as 103 Early Hints,
+	// through a client trace. Their headers would reach the agent before the
+	// response stage. Without the trace, the transport drops them.
+	resp, err := m.next.RoundTrip(r.WithContext(noTrace{r.Context()}))
 	if err != nil {
 		return nil, &unreachableError{err: err}
 	}
+	if resp.Request == nil {
+		resp.Request = r
+	}
 	return resp, nil
+}
+
+// noTrace hides any client trace from the transport. All other values,
+// the deadline and cancellation stay the same.
+type noTrace struct{ context.Context }
+
+func (c noTrace) Value(key any) any {
+	v := c.Context.Value(key)
+	if _, ok := v.(*httptrace.ClientTrace); ok {
+		return nil
+	}
+	return v
 }
 
 // upstreamErrorStatus maps a failed upstream request to the status and

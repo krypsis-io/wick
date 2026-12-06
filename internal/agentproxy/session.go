@@ -140,8 +140,13 @@ func (s *Session) Token() string { return s.token }
 // Done is closed when the session no longer serves requests.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
+// closeWait is how long Close waits for requests in progress. A kubeconfig
+// exec plugin runs without the request context, so a stalled plugin can keep
+// a request running after the connections are closed.
+var closeWait = 10 * time.Second
+
 // Close stops the listener and closes all connections, including watches.
-// It returns when no request is in progress.
+// It returns when no request is in progress, or after closeWait.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	s.closed = true
@@ -151,7 +156,16 @@ func (s *Session) Close() error {
 	s.cancel()
 	err := s.server.Close()
 	<-s.done
-	s.active.Wait()
+	idle := make(chan struct{})
+	go func() {
+		s.active.Wait()
+		close(idle)
+	}()
+	select {
+	case <-idle:
+	case <-time.After(closeWait):
+		return errors.Join(err, errors.New("a request is still running after the session closed"))
+	}
 	return err
 }
 
@@ -200,9 +214,8 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	accept := rewriteAccept(strings.Join(r.Header.Values("Accept"), ","))
 	cleanHeaders(r.Header)
-	r.Header.Set("Accept", accept)
 
-	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), flowKey{}, &flow{request: req}))
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), flowKey{}, &flow{request: req, accept: accept}))
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
@@ -242,12 +255,21 @@ func (s *Session) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.URL.Path = strings.TrimSuffix(base.Path, "/") + pr.In.URL.Path
 	pr.Out.URL.RawPath = ""
 	pr.Out.Host = ""
+	// The reverse proxy removes headers that Connection names before Rewrite,
+	// so the rewritten Accept header is set here, after that step.
+	if f := flowFrom(pr.Out.Context()); f != nil {
+		pr.Out.Header.Set("Accept", f.accept)
+	}
 }
 
 func (s *Session) modifyResponse(resp *http.Response) error {
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		return &responseError{err: errors.New("the upstream switched protocols")}
 	}
+	// Trailer values arrive after the body, when the response stage has
+	// already run, so the proxy drops all trailers.
+	resp.Trailer = nil
+	resp.Body = &dropTrailers{ReadCloser: resp.Body, resp: resp}
 	f := flowFrom(resp.Request.Context())
 	if f == nil {
 		return &responseError{err: errors.New("the request has no session state")}
@@ -256,6 +278,22 @@ func (s *Session) modifyResponse(resp *http.Response) error {
 		return &responseError{err: err}
 	}
 	return nil
+}
+
+// dropTrailers clears the response trailers when the body ends. The
+// transport sets them as it reads the end of the body, and the reverse proxy
+// copies them to the agent after the body.
+type dropTrailers struct {
+	io.ReadCloser
+	resp *http.Response
+}
+
+func (d *dropTrailers) Read(p []byte) (int, error) {
+	n, err := d.ReadCloser.Read(p)
+	if err != nil {
+		d.resp.Trailer = nil
+	}
+	return n, err
 }
 
 func (s *Session) upstreamError(w http.ResponseWriter, r *http.Request, err error) {
