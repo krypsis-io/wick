@@ -1030,6 +1030,9 @@ func TestSessionCloseWithStalledExecPlugin(t *testing.T) {
 		if err := os.WriteFile(state+".release", nil, 0o600); err != nil {
 			t.Error(err)
 		}
+		// Only Close starts the wait for idle. The test body may have stopped
+		// before its own Close call.
+		_ = s.Close()
 		select {
 		case <-requestDone:
 		case <-time.After(30 * time.Second):

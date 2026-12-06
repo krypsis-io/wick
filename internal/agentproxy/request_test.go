@@ -191,6 +191,8 @@ func TestRewriteAcceptOtherInputs(t *testing.T) {
 		{"application/jsonpatch", "application/json"},
 		{"Application/JSON ; as=Table;v=v1;g=meta.k8s.io , application/vnd.kubernetes.protobuf", "Application/JSON ; as=Table;v=v1;g=meta.k8s.io"},
 		{"application/vnd.kubernetes.protobuf;stream=watch, application/json;stream=watch;q=0.9", "application/json;stream=watch;q=0.9"},
+		{`application/json;profile="https://example.test/a,b", text/html`, `application/json;profile="https://example.test/a,b"`},
+		{`text/plain;x="a\",b", application/json`, "application/json"},
 	}
 	for _, tt := range tests {
 		if got := rewriteAccept(tt.in); got != tt.want {

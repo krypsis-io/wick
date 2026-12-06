@@ -166,7 +166,7 @@ func cleanHeaders(h http.Header) {
 // application/json when no range is left.
 func rewriteAccept(accept string) string {
 	var kept []string
-	for r := range strings.SplitSeq(accept, ",") {
+	for _, r := range splitMediaRanges(accept) {
 		r = strings.TrimSpace(r)
 		mediaType, _, _ := strings.Cut(r, ";")
 		if strings.EqualFold(strings.TrimSpace(mediaType), "application/json") {
@@ -177,4 +177,27 @@ func rewriteAccept(accept string) string {
 		return "application/json"
 	}
 	return strings.Join(kept, ",")
+}
+
+// splitMediaRanges splits an Accept header at commas that are outside quoted
+// parameter values.
+func splitMediaRanges(accept string) []string {
+	var ranges []string
+	start, quoted := 0, false
+	for i := 0; i < len(accept); i++ {
+		switch accept[i] {
+		case '\\':
+			if quoted {
+				i++
+			}
+		case '"':
+			quoted = !quoted
+		case ',':
+			if !quoted {
+				ranges = append(ranges, accept[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(ranges, accept[start:])
 }
