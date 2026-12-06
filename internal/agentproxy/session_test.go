@@ -1,7 +1,6 @@
 package agentproxy
 
 import (
-	"bufio"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -675,8 +674,37 @@ func TestExecPluginOutputNotInResponseFromTLSHandshake(t *testing.T) {
 	}
 }
 
-func TestSessionCloseEndsUpgradedConnection(t *testing.T) {
-	upstreamClosed := make(chan struct{})
+// The API server serves watches over WebSocket. An upgraded connection would
+// carry the watch events past the response stage, so the proxy rejects every
+// upgrade request before it reaches the upstream.
+func TestUpgradeRequestsRejected(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers []string
+	}{
+		{"websocket watch", []string{"Connection", "Upgrade", "Upgrade", "websocket"}},
+		{"upgrade header only", []string{"Upgrade", "SPDY/3.1"}},
+		{"upgrade in a connection list", []string{"Connection", "keep-alive, upgrade"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &recorder{}
+			s := startSession(t, Config{Upstream: startUpstream(t, rec, &clientcmdapi.AuthInfo{Token: randomToken(t)})})
+			got := do(t, s, "GET", "/api/v1/namespaces/payments/secrets?watch=1", c.headers...)
+			st := wantStatus(t, got, http.StatusForbidden)
+			if !strings.Contains(st.Message, "protocol upgrades") {
+				t.Errorf("status = %+v", st)
+			}
+			if n := rec.count(); n != 0 {
+				t.Errorf("the upstream received %d requests, want 0", n)
+			}
+		})
+	}
+}
+
+// An upstream that switches protocols without being asked must not give the
+// agent a raw connection.
+func TestSwitchingProtocolsResponseRejected(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err != nil {
@@ -685,52 +713,11 @@ func TestSessionCloseEndsUpgradedConnection(t *testing.T) {
 		}
 		defer conn.Close()
 		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
-		_, _ = io.Copy(io.Discard, conn)
-		close(upstreamClosed)
 	})
 	s := startSession(t, Config{Upstream: startUpstream(t, handler, &clientcmdapi.AuthInfo{Token: randomToken(t)})})
-
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(s.CAPEM())
-	conn, err := tls.Dial("tcp", s.Addr(), &tls.Config{RootCAs: pool})
-	if err != nil {
-		t.Fatal(err)
+	got := do(t, s, "GET", "/api/v1/namespaces/payments/secrets?watch=1")
+	if got.code == http.StatusSwitchingProtocols {
+		t.Fatal("the agent received 101 Switching Protocols")
 	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequest("GET", "https://"+s.Addr()+"/api/v1/namespaces/payments/pods/web/exec", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+s.Token())
-	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "websocket")
-	if err := req.Write(conn); err != nil {
-		t.Fatal(err)
-	}
-	reader := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(reader, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("status code = %d, want 101", resp.StatusCode)
-	}
-
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-upstreamClosed:
-	case <-time.After(10 * time.Second):
-		t.Error("the upstream connection is open after Close")
-	}
-	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := reader.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("the agent connection is open after Close: %v", err)
-	}
+	wantStatus(t, got, http.StatusBadGateway)
 }

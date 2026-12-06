@@ -140,15 +140,14 @@ func (s *Session) Token() string { return s.token }
 // Done is closed when the session no longer serves requests.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Close stops the listener and closes all connections, including watches and
-// upgraded connections. It returns when no request is in progress.
+// Close stops the listener and closes all connections, including watches.
+// It returns when no request is in progress.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
-	// http.Server.Close does not close a connection that the reverse proxy
-	// took over for a protocol upgrade. The reverse proxy closes it when the
-	// request context ends.
+	// Ending the request contexts also ends requests that http.Server.Close
+	// does not reach, such as a watch that is waiting for the upstream.
 	s.cancel()
 	err := s.server.Close()
 	<-s.done
@@ -178,6 +177,13 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusUnauthorized, "Unauthorized", "wick: the session token is missing or wrong")
 		return
 	}
+	// An upgraded connection carries raw bytes in both directions, so no
+	// response stage could see them. The API server also serves watches over
+	// WebSocket. No request that the proxy allows needs an upgrade.
+	if isUpgrade(r) {
+		writeStatus(w, http.StatusForbidden, "Forbidden", "wick: protocol upgrades are not supported by the agent proxy")
+		return
+	}
 	req, err := ParseRequest(r.Method, r.URL)
 	if err != nil {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "wick: "+err.Error())
@@ -202,6 +208,21 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
+// isUpgrade reports whether the request asks for a protocol upgrade.
+func isUpgrade(r *http.Request) bool {
+	if len(r.Header.Values("Upgrade")) > 0 {
+		return true
+	}
+	for _, v := range r.Header.Values("Connection") {
+		for token := range strings.SplitSeq(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Session) authorized(r *http.Request) bool {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
@@ -224,6 +245,9 @@ func (s *Session) rewrite(pr *httputil.ProxyRequest) {
 }
 
 func (s *Session) modifyResponse(resp *http.Response) error {
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return &responseError{err: errors.New("the upstream switched protocols")}
+	}
 	f := flowFrom(resp.Request.Context())
 	if f == nil {
 		return &responseError{err: errors.New("the request has no session state")}
