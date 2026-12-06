@@ -72,7 +72,16 @@ func TestMain(m *testing.M) {
 		// process after the tests end.
 		_ = os.Stdout.Close()
 		_ = os.Stderr.Close()
-		time.Sleep(20 * time.Second)
+		// Wait until the test releases the plugin, or at most 20 seconds. On
+		// Windows a running copy of the test binary stops go test from
+		// deleting it.
+		release := os.Getenv(pluginStateEnv) + ".release"
+		for range 400 {
+			if _, err := os.Stat(release); err == nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 		os.Exit(1)
 	case "fail":
 		fmt.Println("plugin stdout " + value)
@@ -87,7 +96,7 @@ func TestMain(m *testing.M) {
 func randomAWSKeyID(t *testing.T) string {
 	t.Helper()
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-	for {
+	for range 100 {
 		b := make([]byte, 16)
 		if _, err := rand.Read(b); err != nil {
 			t.Fatal(err)
@@ -96,10 +105,16 @@ func randomAWSKeyID(t *testing.T) string {
 			b[i] = alphabet[int(b[i])%len(alphabet)]
 		}
 		key := "AKIA" + string(b)
-		if out, _, err := wick.Redact(key); err == nil && !strings.Contains(out, key) {
+		out, _, err := wick.Redact(key)
+		if err != nil {
+			t.Fatalf("redact: %v", err)
+		}
+		if !strings.Contains(out, key) {
 			return key
 		}
 	}
+	t.Fatal("the detector reported none of 100 generated AWS key IDs")
+	return ""
 }
 
 func randomToken(t *testing.T) string {
@@ -996,16 +1011,36 @@ func TestSessionCloseWithStalledExecPlugin(t *testing.T) {
 	user.Exec.Env = append(user.Exec.Env, clientcmdapi.ExecEnvVar{Name: pluginStateEnv, Value: state})
 	s := startSession(t, Config{Upstream: startUpstream(t, &recorder{}, user)})
 
+	client := sessionClient(t, s)
+	requestDone := make(chan struct{})
 	go func() {
+		defer close(requestDone)
 		req, err := http.NewRequest("GET", "https://"+s.Addr()+"/api/v1/pods", nil)
 		if err != nil {
 			return
 		}
 		req.Header.Set("Authorization", "Bearer "+s.Token())
-		if resp, err := sessionClient(t, s).Do(req); err == nil {
+		if resp, err := client.Do(req); err == nil {
 			resp.Body.Close()
 		}
 	}()
+	// Release the plugin and wait for the request, so that no plugin process
+	// outlives the test.
+	t.Cleanup(func() {
+		if err := os.WriteFile(state+".release", nil, 0o600); err != nil {
+			t.Error(err)
+		}
+		select {
+		case <-requestDone:
+		case <-time.After(30 * time.Second):
+			t.Error("the request did not end after the plugin was released")
+		}
+		select {
+		case <-s.idle:
+		case <-time.After(30 * time.Second):
+			t.Error("the session handler did not end after the plugin was released")
+		}
+	})
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if _, err := os.Stat(state); err == nil {

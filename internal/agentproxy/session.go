@@ -65,6 +65,10 @@ type Session struct {
 	mu     sync.Mutex
 	closed bool
 	active sync.WaitGroup
+	// idle is closed when no request is in progress after Close. One
+	// goroutine waits for it, however often Close runs.
+	idle     chan struct{}
+	idleOnce sync.Once
 }
 
 const certLifetime = 7 * 24 * time.Hour
@@ -102,6 +106,7 @@ func New(cfg Config) (*Session, error) {
 		caPEM:    caPEM,
 		token:    base64.RawURLEncoding.EncodeToString(tokenBytes),
 		done:     make(chan struct{}),
+		idle:     make(chan struct{}),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	discard := log.New(io.Discard, "", 0)
@@ -157,13 +162,14 @@ func (s *Session) Close() error {
 	s.cancel()
 	err := s.server.Close()
 	<-s.done
-	idle := make(chan struct{})
-	go func() {
-		s.active.Wait()
-		close(idle)
-	}()
+	s.idleOnce.Do(func() {
+		go func() {
+			s.active.Wait()
+			close(s.idle)
+		}()
+	})
 	select {
-	case <-idle:
+	case <-s.idle:
 	case <-time.After(closeWait):
 		return errors.Join(err, errors.New("a request is still running after the session closed"))
 	}
@@ -210,6 +216,12 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			message = "wick: the request is denied by agent policy"
 		}
 		writeStatus(w, http.StatusForbidden, "Forbidden", message)
+		return
+	}
+	// Close can start while the policy runs. A request must not start
+	// upstream work, such as an exec plugin, after that.
+	if s.ctx.Err() != nil {
+		writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "wick: the session is closed")
 		return
 	}
 
