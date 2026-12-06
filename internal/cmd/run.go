@@ -49,7 +49,9 @@ func runAgentCommand(f proxyFlags, args []string, stdin io.Reader, stdout, stder
 	if err := f.validate(); err != nil {
 		return err
 	}
-	cmd := exec.Command(args[0], args[1:]...)
+	// wick run exists to start the command that the user names after --. The
+	// arguments come from the user's own command line, not from the agent.
+	cmd := exec.Command(args[0], args[1:]...) // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	if cmd.Err != nil {
 		return wickError(fmt.Errorf("cannot find the agent: %w", cmd.Err))
 	}
