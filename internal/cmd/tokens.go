@@ -102,8 +102,14 @@ func fileExists(path string) (bool, error) {
 // exclusive lock on path.lock, so that two tokenize runs do not save over each
 // other. The caller must call unlock.
 func lockTokenMap(path string) (unlock func(), err error) {
+	return lockTokenFile(path, flagTokenFile == "")
+}
+
+// lockTokenFile is lockTokenMap for any token file. With private set, the
+// directory gets mode 0700 also when it exists.
+func lockTokenFile(path string, private bool) (unlock func(), err error) {
 	dir := filepath.Dir(path)
-	if flagTokenFile == "" {
+	if private {
 		err = state.MkdirPrivate(dir)
 	} else {
 		err = os.MkdirAll(dir, 0o700)

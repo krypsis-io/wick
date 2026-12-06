@@ -204,6 +204,9 @@ The in-flight limit comes from a benchmark with a list of 10k items (5000 pods a
 - `--audit FILE` writes one JSON line for each request, with no values. The first line records the SHA-256 hash of the policy file in use.
 - When the agent exits, `wick run` prints the request, denied and redacted counts on stderr. With 0 requests, it prints a notice that the agent did not use the proxy and may have used the real kubeconfig.
 - `KUBECACHEDIR` points at a session directory that `wick` removes at exit. kubectl support for this variable is not yet tested.
+- The stderr of a kubeconfig exec plugin goes to the stderr of `wick` unchanged, because login prompts need it. The identity check runs before the agent starts, so a login prompt at start does not compete with the agent for the terminal.
+- `wick run` and `wick proxy` drop all client-go log output. After an upstream 401, client-go logs the error of the credential refresh, and that error can quote the output of an exec plugin. The proxy already reports upstream failures to the agent with fixed or redacted text.
+- With `--save-tokens`, the key comes from the system keychain only. The agent can read the environment and the command line of `wick`, so `--key` and `WICK_KEY` do not apply.
 
 ## Packaging
 

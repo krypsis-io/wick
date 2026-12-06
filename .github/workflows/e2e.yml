@@ -7,6 +7,7 @@ on:
       - format/**
       - detect/**
       - internal/agentproxy/**
+      - internal/cmd/**
       - test/e2e/**
       - .github/workflows/e2e.yml
 

@@ -80,18 +80,22 @@ type runOptions struct {
 // Execute runs the root command.
 func Execute() {
 	err := rootCmd.Execute()
-	if err != nil && !errors.Is(err, errFindingsPresent) {
+	var exit *exitError
+	if err != nil && !errors.Is(err, errFindingsPresent) && !errors.As(err, &exit) {
 		fmt.Fprintln(os.Stderr, err)
 	}
 	os.Exit(exitCode(err))
 }
 
 // exitCode follows grep: 0 when nothing was redacted, 1 when something was
-// redacted, and 2 on error.
+// redacted, and 2 on error. wick run exits with the code of the agent.
 func exitCode(err error) int {
+	var exit *exitError
 	switch {
 	case err == nil:
 		return 0
+	case errors.As(err, &exit):
+		return exit.code
 	case errors.Is(err, errFindingsPresent):
 		return 1
 	default:

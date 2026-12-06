@@ -20,6 +20,14 @@ import (
 func TestMain(m *testing.M) {
 	// Never touch the keychain of the machine that runs the tests.
 	keyring.MockInit()
+	// Some tests run the test binary as wick or as an agent.
+	switch {
+	case os.Getenv(helperWickEnv) == "1":
+		rootCmd.SetArgs(os.Args[1:])
+		Execute()
+	case os.Getenv(helperAgentEnv) != "":
+		os.Exit(agentHelper(os.Getenv(helperAgentEnv)))
+	}
 	os.Exit(m.Run())
 }
 
