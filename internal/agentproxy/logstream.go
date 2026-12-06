@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -24,11 +25,15 @@ const (
 	maxHeldBytes = 64 << 10
 	maxHeldLines = 200
 
-	keyLineLength = 64
+	// A PEM body line has 64 characters. An OpenSSH private key wraps its
+	// body at 70 characters.
+	pemLineLength     = 64
+	opensshLineLength = 70
 
-	logPlaceholder      = "[REDACTED]"
-	incompleteKeyMarker = "[REDACTED: incomplete private key block]"
-	truncatedMarker     = " [wick: line truncated]"
+	logPlaceholder       = "[REDACTED]"
+	incompleteKeyMarker  = "[REDACTED: incomplete private key block]"
+	incompleteLineMarker = "[REDACTED: incomplete last line]"
+	truncatedMarker      = " [wick: line truncated]"
 )
 
 var (
@@ -39,6 +44,8 @@ var (
 	// anyEnd also matches the END line of a certificate. After base64 lines
 	// with no BEGIN line, the proxy cannot tell which block the lines are from.
 	anyEnd = regexp.MustCompile(`(?i)-----END[ A-Z0-9_-]{0,100}-----`)
+	// keyHeader is the shortest BEGIN header at the start of a keyBegin match.
+	keyHeader = regexp.MustCompile(`(?i)^-----BEGIN[ A-Z0-9_-]{0,100}?PRIVATE KEY(?: BLOCK)?-----`)
 	// logTimestamp is the prefix that the kubelet adds to each line when the
 	// request has timestamps=true.
 	logTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}) `)
@@ -55,11 +62,22 @@ func IsPodLog(req *Request) bool {
 // RedactLogStream replaces the body of a pod log response with a reader that
 // redacts the log line by line. The reader gives out each line when the line
 // is complete, and does not wait for later lines. Closing the body closes the
-// upstream body. redact has the type of Config.Redact.
+// upstream body.
+//
+// query is the query of the log request, for example
+// resp.Request.URL.Query(). With a limitBytes parameter, the API server can
+// cut the last line inside a secret, so the reader drops a last line that has
+// no newline and writes a marker in its place. Without limitBytes, the last
+// line goes through redact.
+//
+// redact is the detector of the session, with one detector for each session.
+// It is not Config.Redact, which is for the text of proxy-owned errors.
 //
 // It applies to every status code. An error on a log request has a one-line
-// JSON body, which goes through the same redaction.
-func RedactLogStream(resp *http.Response, redact func(string) string) error {
+// JSON body, which goes through the same redaction. The response stage must
+// return an error from this function, so that the session answers 502 and
+// drops the response.
+func RedactLogStream(resp *http.Response, query url.Values, redact func(string) string) error {
 	if redact == nil {
 		return errors.New("a redact function is required")
 	}
@@ -71,9 +89,10 @@ func RedactLogStream(resp *http.Response, redact func(string) string) error {
 		resp.Body = http.NoBody
 	}
 	resp.Body = &logBody{
-		upstream: resp.Body,
-		reader:   bufio.NewReaderSize(resp.Body, 32<<10),
-		redact:   redact,
+		upstream:    resp.Body,
+		reader:      bufio.NewReaderSize(resp.Body, 32<<10),
+		redact:      redact,
+		dropPartial: hasLimitBytes(query),
 	}
 	resp.Header.Del("Content-Length")
 	resp.ContentLength = -1
@@ -87,13 +106,14 @@ const (
 	logNormal logState = iota
 	// logHold: the lines since a BEGIN line wait for the END line.
 	logHold
-	// logKeyTail: the last line had exactly 64 base64 characters.
+	// logKeyTail: the last line was a full key body line, with exactly 64 or
+	// 70 base64 characters.
 	logKeyTail
 	// logKeyTailEnd: the short last line of a key body has passed. Only an
 	// END line can still belong to the key.
 	logKeyTailEnd
 	// logDroppedTail: a held block reached a limit. Its other lines can
-	// have any length.
+	// have any length. Only the END line of the block ends this state.
 	logDroppedTail
 )
 
@@ -104,11 +124,15 @@ type logBody struct {
 	upstream io.Closer
 	reader   *bufio.Reader
 	redact   func(string) string
+	// dropPartial is true when the request has limitBytes.
+	dropPartial bool
 
-	state     logState
+	state logState
+	// tailLen is the length of the last full key line in logKeyTail.
+	tailLen   int
 	held      []byte
 	heldLines int
-	// heldEnd is the END header of the held block, in upper case.
+	// heldEnd is the END header of the held or dropped block, in upper case.
 	heldEnd string
 
 	line []byte
@@ -154,7 +178,13 @@ func (b *logBody) lineBuffered() bool {
 // next reads one line and adds its redacted form, if any, to b.out.
 func (b *logBody) next() {
 	line, terminator, truncated, err := b.readLine()
-	if line != "" || terminator != "" {
+	switch {
+	case line != "" && terminator == "" && b.dropPartial:
+		// A held block gets its own marker below.
+		if b.state != logHold {
+			b.out = append(b.out, incompleteLineMarker...)
+		}
+	case line != "" || terminator != "":
 		b.process(line, terminator, truncated)
 	}
 	if err != nil {
@@ -208,47 +238,55 @@ func (b *logBody) process(line, terminator string, truncated bool) {
 		b.hold(line, terminator, truncated)
 		return
 	}
-	// The key line rules apply to the text after the timestamp. The timestamp
-	// stays in the output.
+	// The key line rules apply to the text after the timestamp, without
+	// leading and trailing white space. The timestamp and the indent stay in
+	// the output.
 	timestamp, payload := splitTimestamp(line)
-	redacted := timestamp + logPlaceholder
+	text := strings.TrimSpace(payload)
+	indent := ""
+	if text != "" {
+		indent = payload[:strings.Index(payload, text)]
+	}
+	redacted := timestamp + indent + logPlaceholder
 
 	switch b.state {
 	case logKeyTail:
 		switch {
-		case isKeyLine(payload):
+		case isKeyLine(text):
+			b.tailLen = len(text)
 			b.emit(redacted, terminator, false)
 			return
-		case isBase64Line(payload) && len(payload) <= keyLineLength:
+		case isBase64Line(text) && len(text) <= b.tailLen:
 			b.state = logKeyTailEnd
 			b.emit(redacted, terminator, false)
 			return
 		}
-		if b.endLine(payload, redacted, terminator) {
+		if b.endLine(line, text, redacted, terminator, truncated) {
 			return
 		}
 	case logKeyTailEnd:
-		if b.endLine(payload, redacted, terminator) {
+		if b.endLine(line, text, redacted, terminator, truncated) {
 			return
 		}
 	case logDroppedTail:
 		// A blank line inside the block does not end it.
-		if strings.TrimSpace(payload) == "" {
+		if text == "" {
 			b.emit(line, terminator, false)
 			return
 		}
-		if isBase64Line(payload) {
+		if isBase64Line(text) {
 			b.emit(redacted, terminator, false)
 			return
 		}
-		if b.endLine(payload, redacted, terminator) {
-			return
+		if !b.endLine(line, text, redacted, terminator, truncated) {
+			b.emit(b.redact(line), terminator, truncated)
 		}
+		return
 	}
 
 	b.state = logNormal
-	if isKeyLine(payload) {
-		b.state = logKeyTail
+	if isKeyLine(text) {
+		b.state, b.tailLen = logKeyTail, len(text)
 		b.emit(redacted, terminator, false)
 		return
 	}
@@ -260,10 +298,24 @@ func (b *logBody) process(line, terminator string, truncated bool) {
 	b.emit(b.redact(line), terminator, truncated)
 }
 
-// endLine redacts an END line that follows redacted key lines.
-func (b *logBody) endLine(payload, redacted, terminator string) bool {
-	if !strings.Contains(payload, "-----") || !anyEnd.MatchString(payload) {
+// endLine redacts an END line that follows redacted key lines. In
+// logDroppedTail, only the END header of the dropped block counts. A BEGIN
+// header after the END header on the same line starts a new hold.
+func (b *logBody) endLine(line, text, redacted, terminator string, truncated bool) bool {
+	if !strings.Contains(text, "-----") {
 		return false
+	}
+	if b.state == logDroppedTail {
+		if indexFold(text, b.heldEnd) < 0 {
+			return false
+		}
+	} else if !anyEnd.MatchString(text) {
+		return false
+	}
+	if end := keyBlockEnd(line); end != "" {
+		b.state, b.heldEnd = logHold, end
+		b.hold(line, terminator, truncated)
+		return true
 	}
 	b.state = logNormal
 	b.emit(redacted, terminator, false)
@@ -273,16 +325,17 @@ func (b *logBody) endLine(payload, redacted, terminator string) bool {
 // hold adds a line to the held key block. The block goes to the redactor as
 // one text when its END line arrives.
 func (b *logBody) hold(line, terminator string, truncated bool) {
-	dashes := strings.Contains(line, "-----")
+	dashes := b.heldLines > 0 && strings.Contains(line, "-----")
 	// The first line has no END header after its BEGIN header. An END header
 	// before the BEGIN header belongs to earlier text and does not end the
 	// block. An END header of another block type does not end the block
-	// either, because the key body can continue after it.
-	ends := b.heldLines > 0 && dashes && strings.Contains(strings.ToUpper(line), b.heldEnd)
-	// A second BEGIN line means that the first block has no END line. The
-	// redactor could take the second header as the end of the first block
-	// and pass the second key body.
-	if b.heldLines > 0 && dashes && keyBegin.MatchString(line) {
+	// either, because the key body can continue after it. The END header of a
+	// complete one-line block inside the held block does not end it.
+	ends := dashes && indexFold(removeInlineBlocks(line), b.heldEnd) >= 0
+	// A second BEGIN line that opens a block means that the first block has
+	// no END line. The redactor could take the second header as the end of the
+	// first block and pass the second key body.
+	if dashes && keyBlockEnd(line) != "" {
 		b.dropHeld()
 		b.process(line, terminator, truncated)
 		return
@@ -344,7 +397,7 @@ func cutAtRune(s string, n int) string {
 
 // keyBlockEnd returns the END header, in upper case, of the private key block
 // that line opens. It returns "" when line has no private key BEGIN header, or
-// has an END header after the BEGIN header.
+// has the matching END header after the last BEGIN header.
 func keyBlockEnd(line string) string {
 	if !strings.Contains(line, "-----") {
 		return ""
@@ -353,14 +406,95 @@ func keyBlockEnd(line string) string {
 	if len(begins) == 0 {
 		return ""
 	}
-	last := begins[len(begins)-1]
-	if keyEnd.MatchString(line[last[1]:]) {
+	_, after, end := lastBeginHeader(line, begins[len(begins)-1])
+	if indexFold(line[after:], end) >= 0 {
 		return ""
 	}
-	// One match can span two BEGIN headers, because the label can have dashes.
+	return end
+}
+
+// lastBeginHeader returns the bounds of the last BEGIN header in the keyBegin
+// match loc of line, and the END header for it in upper case. One match can
+// span several headers, because the label can have dashes and spaces.
+func lastBeginHeader(line string, loc []int) (start, after int, end string) {
 	const marker = "-----BEGIN"
-	header := strings.ToUpper(line[last[0]:last[1]])
-	return "-----END" + header[strings.LastIndex(header, marker)+len(marker):]
+	start = loc[0]
+	for i := loc[1] - len(marker); i > loc[0]; i-- {
+		if indexFold(line[i:i+len(marker)], marker) == 0 {
+			start = i
+			break
+		}
+	}
+	header := keyHeader.FindString(line[start:loc[1]])
+	if header == "" {
+		start = loc[0]
+		header = keyHeader.FindString(line[start:loc[1]])
+	}
+	return start, start + len(header), "-----END" + upperASCII(header[len(marker):])
+}
+
+// removeInlineBlocks removes each private key block that begins and ends on
+// line.
+func removeInlineBlocks(line string) string {
+	for from := 0; from < len(line); {
+		loc := keyBegin.FindStringIndex(line[from:])
+		if loc == nil {
+			break
+		}
+		begin, after, end := lastBeginHeader(line, []int{from + loc[0], from + loc[1]})
+		i := indexFold(line[after:], end)
+		if i < 0 {
+			from = after
+			continue
+		}
+		line = line[:begin] + line[after+i+len(end):]
+		from = begin
+	}
+	return line
+}
+
+// indexFold returns the index of the first instance of upper in s, with ASCII
+// letters compared without case, or -1. upper is ASCII in upper case.
+func indexFold(s, upper string) int {
+	for i := 0; i+len(upper) <= len(s); i++ {
+		j := 0
+		for j < len(upper) {
+			c := s[i+j]
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			if c != upper[j] {
+				break
+			}
+			j++
+		}
+		if j == len(upper) {
+			return i
+		}
+	}
+	return -1
+}
+
+// upperASCII changes the ASCII letters of s to upper case. Other bytes stay
+// the same, so the length does not change.
+func upperASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'a' && c <= 'z' {
+			b[i] = c - ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// hasLimitBytes reports whether query has a limitBytes parameter.
+func hasLimitBytes(query url.Values) bool {
+	for name := range query {
+		if strings.EqualFold(name, "limitBytes") {
+			return true
+		}
+	}
+	return false
 }
 
 // splitTimestamp splits line after a Kubernetes log timestamp. The timestamp
@@ -392,10 +526,10 @@ func keySurvives(block, redacted string) bool {
 	return false
 }
 
-// isKeyLine reports whether line is exactly 64 base64 characters, which is a
-// full body line of a PEM block.
+// isKeyLine reports whether line is a full key body line: exactly 64 base64
+// characters for a PEM block, or exactly 70 for an OpenSSH private key.
 func isKeyLine(line string) bool {
-	return len(line) == keyLineLength && base64Length(line) == keyLineLength
+	return (len(line) == pemLineLength || len(line) == opensshLineLength) && base64Length(line) == len(line)
 }
 
 // isBase64Line reports whether line has only base64 characters, with at most

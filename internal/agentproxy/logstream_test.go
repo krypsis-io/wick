@@ -11,7 +11,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,8 +72,15 @@ func logResponse(body io.Reader) *http.Response {
 // redactLog runs input through the log reader with the given redactor.
 func redactLog(t *testing.T, input io.Reader, redact func(string) string) string {
 	t.Helper()
+	return redactLogQuery(t, input, nil, redact)
+}
+
+// redactLogQuery runs input through the log reader for a request with the
+// given query.
+func redactLogQuery(t *testing.T, input io.Reader, query url.Values, redact func(string) string) string {
+	t.Helper()
 	resp := logResponse(input)
-	if err := RedactLogStream(resp, redact); err != nil {
+	if err := RedactLogStream(resp, query, redact); err != nil {
 		t.Fatal(err)
 	}
 	out, err := io.ReadAll(resp.Body)
@@ -92,7 +101,7 @@ func wantNoLine(t *testing.T, out string, lines []string) {
 
 func logStage(req *Request, resp *http.Response) error {
 	if IsPodLog(req) {
-		return RedactLogStream(resp, testRedact)
+		return RedactLogStream(resp, resp.Request.URL.Query(), testRedact)
 	}
 	return errors.New("the request is not a pod log request")
 }
@@ -549,7 +558,7 @@ func TestLogStreamTimestampedKeyLines(t *testing.T) {
 	for _, c := range []struct{ prefix, want string }{
 		{"2026-01-02T03:04:05Z ", "2026-01-02T03:04:05Z " + logPlaceholder},
 		{"2026-01-02T03:04:05.123456789+02:00 ", "2026-01-02T03:04:05.123456789+02:00 " + logPlaceholder},
-		{"2026-01-02T03:04:05.000000000Z  ", "2026-01-02T03:04:05.000000000Z  " + full},
+		{"2026-01-02T03:04:05.000000000Z  ", "2026-01-02T03:04:05.000000000Z  " + logPlaceholder},
 		{"2026-01-02 03:04:05 ", "2026-01-02 03:04:05 " + full},
 		{"INFO 2026-01-02T03:04:05Z ", "INFO 2026-01-02T03:04:05Z " + full},
 	} {
@@ -592,7 +601,7 @@ func TestLogStreamKeyBlockStreamEnd(t *testing.T) {
 	// A read error ends the stream. The marker arrives before the error.
 	readErr := errors.New("upstream read failed")
 	resp := logResponse(io.MultiReader(strings.NewReader("starting\n"+partial), iotest.ErrReader(readErr)))
-	if err := RedactLogStream(resp, testRedact); err != nil {
+	if err := RedactLogStream(resp, nil, testRedact); err != nil {
 		t.Fatal(err)
 	}
 	data, err := io.ReadAll(resp.Body)
@@ -807,7 +816,7 @@ func TestLogStreamLastPartialLine(t *testing.T) {
 
 	readErr := errors.New("upstream read failed")
 	resp := logResponse(io.MultiReader(strings.NewReader("starting\ntoken="+secret), iotest.ErrReader(readErr)))
-	if err := RedactLogStream(resp, testRedact); err != nil {
+	if err := RedactLogStream(resp, nil, testRedact); err != nil {
 		t.Fatal(err)
 	}
 	data, err := io.ReadAll(resp.Body)
@@ -862,10 +871,10 @@ func TestLogStreamThroughSession(t *testing.T) {
 func TestRedactLogStreamRejects(t *testing.T) {
 	resp := logResponse(strings.NewReader("line\n"))
 	resp.Header.Set("Content-Encoding", "gzip")
-	if err := RedactLogStream(resp, testRedact); err == nil {
+	if err := RedactLogStream(resp, nil, testRedact); err == nil {
 		t.Error("a response with a content encoding was accepted")
 	}
-	if err := RedactLogStream(logResponse(strings.NewReader("line\n")), nil); err == nil {
+	if err := RedactLogStream(logResponse(strings.NewReader("line\n")), nil, nil); err == nil {
 		t.Error("a nil redact function was accepted")
 	}
 }
@@ -883,7 +892,7 @@ func (c *closeRecorder) Close() error {
 func TestLogStreamCloseClosesUpstream(t *testing.T) {
 	body := &closeRecorder{Reader: strings.NewReader("line\n")}
 	resp := &http.Response{Header: http.Header{"Content-Length": {"5"}}, ContentLength: 5, Body: body}
-	if err := RedactLogStream(resp, testRedact); err != nil {
+	if err := RedactLogStream(resp, nil, testRedact); err != nil {
 		t.Fatal(err)
 	}
 	if resp.ContentLength != -1 || resp.Header.Get("Content-Length") != "" {
@@ -891,5 +900,237 @@ func TestLogStreamCloseClosesUpstream(t *testing.T) {
 	}
 	if err := resp.Body.Close(); err != nil || !body.closed {
 		t.Errorf("Close: err %v, upstream closed %v", err, body.closed)
+	}
+}
+
+// randomBase64Lines returns n lines of the given number of random base64
+// characters.
+func randomBase64Lines(t *testing.T, n, length int) []string {
+	t.Helper()
+	lines := make([]string, n)
+	for i := range lines {
+		b := make([]byte, length)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		lines[i] = base64.StdEncoding.EncodeToString(b)[:length]
+	}
+	return lines
+}
+
+// With limitBytes, the API server can cut the last line inside a secret. The
+// cut secret does not match its detection rule, so the line must not pass.
+func TestLogStreamLimitBytes(t *testing.T) {
+	secret := randomAWSKeyID(t)
+	cut := "starting\ntoken=" + secret[:len(secret)-1]
+	limit := url.Values{"limitBytes": {strconv.Itoa(len(cut))}}
+
+	out := redactLogQuery(t, strings.NewReader(cut), limit, testRedact)
+	if want := "starting\n" + incompleteLineMarker; out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+	// The parameter name can have another letter case.
+	out = redactLogQuery(t, strings.NewReader(cut), url.Values{"LIMITBYTES": {"10"}}, testRedact)
+	if want := "starting\n" + incompleteLineMarker; out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+	// A complete last line passes through the redactor.
+	out = redactLogQuery(t, strings.NewReader("starting\ntoken="+secret+"\n"), limit, testRedact)
+	if strings.Contains(out, secret) || !strings.HasPrefix(out, "starting\ntoken=[REDACTED") || !strings.HasSuffix(out, "\n") {
+		t.Errorf("output = %q", out)
+	}
+	// Inside a held key block, the block marker replaces the cut line.
+	block, keyLines := testKey(t)
+	out = redactLogQuery(t, strings.NewReader("starting\n"+block[:len(block)/2]), limit, testRedact)
+	if want := "starting\n" + incompleteKeyMarker + "\n"; out != want {
+		wantNoLine(t, out, keyLines)
+		t.Errorf("output = %q, want %q", out, want)
+	}
+
+	// Through a session, the response stage passes the query of the request.
+	s := logSession(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, cut)
+	})
+	got := do(t, s, "GET", podLogPath+"?limitBytes="+strconv.Itoa(len(cut)))
+	if want := "starting\n" + incompleteLineMarker; got.code != http.StatusOK || got.body != want {
+		t.Errorf("status code %d, body %q, want %q", got.code, got.body, want)
+	}
+}
+
+// OpenSSH private keys wrap the body at 70 characters. kubectl logs --tail
+// can start inside such a key.
+func TestLogStreamOpenSSHKeyTail(t *testing.T) {
+	identity := func(s string) string { return s }
+	body := randomLongKeyLines(t, 6)
+	short := randomBase64Lines(t, 1, 30)[0]
+	input := "starting\n" + strings.Join(body, "\n") + "\n" + short + "\n-----END OPENSSH PRIVATE KEY-----\nready\n"
+	out := redactLog(t, strings.NewReader(input), identity)
+	if want := "starting\n" + strings.Repeat(logPlaceholder+"\n", len(body)+2) + "ready\n"; out != want {
+		wantNoLine(t, out, append(body, short))
+		t.Errorf("output = %q, want %q", out, want)
+	}
+}
+
+// Key body lines with white space around them still count as key lines.
+func TestLogStreamIndentedKeyLines(t *testing.T) {
+	identity := func(s string) string { return s }
+	body := randomLongKeyLines(t, 4)
+	var input strings.Builder
+	for _, line := range body {
+		input.WriteString("    " + line + "  \n")
+	}
+	input.WriteString("ready.\n")
+	out := redactLog(t, strings.NewReader(input.String()), identity)
+	if want := strings.Repeat("    "+logPlaceholder+"\n", len(body)) + "ready.\n"; out != want {
+		wantNoLine(t, out, body)
+		t.Errorf("output = %q, want %q", out, want)
+	}
+}
+
+// After a held block reaches a limit, a line that is not base64 must not end
+// the protection of the rest of the block. The body lines have 76 characters,
+// so the key line rule does not match them.
+func TestLogStreamDroppedBlockDiagnosticLine(t *testing.T) {
+	const begin, end = "-----BEGIN OPENSSH PRIVATE KEY-----", "-----END OPENSSH PRIVATE KEY-----"
+	identity := func(s string) string { return s }
+	body := randomBase64Lines(t, 260, 76)
+	lines := append(append(append([]string{}, body[:220]...), "rotation: continuing", "-----END CERTIFICATE-----"), body[220:]...)
+	// The last body line has trailing spaces.
+	lines[len(lines)-1] += "  "
+	input := "starting\n" + begin + "\n" + strings.Join(lines, "\n") + "\n" + end + "\nready\n"
+	out := redactLog(t, strings.NewReader(input), identity)
+	wantNoLine(t, out, body)
+	if strings.Count(out, incompleteKeyMarker+"\n") != 1 {
+		t.Errorf("the output does not have one marker: %.200q", out)
+	}
+	if !strings.Contains(out, "\nrotation: continuing\n") || !strings.HasSuffix(out, "\n"+logPlaceholder+"\nready\n") {
+		t.Errorf("output ends in %q", out[max(0, len(out)-300):])
+	}
+}
+
+// A complete one-line key block inside a held block must not end the hold of
+// the outer block.
+func TestLogStreamInlineBlockInsideHeldBlock(t *testing.T) {
+	const begin, end = "-----BEGIN OPENSSH PRIVATE KEY-----", "-----END OPENSSH PRIVATE KEY-----"
+	identity := func(s string) string { return s }
+	body := randomBase64Lines(t, 8, 76)
+	for _, inner := range []string{
+		"-----BEGIN RSA PRIVATE KEY----- " + randomKeyLine(t) + " -----END RSA PRIVATE KEY-----",
+		begin + " " + randomKeyLine(t) + " " + end,
+	} {
+		lines := append(append(append([]string{}, body[:3]...), inner), body[3:]...)
+		input := "starting\n" + begin + "\n" + strings.Join(lines, "\n") + "\n" + end + "\nready\n"
+		for _, redact := range []func(string) string{testRedact, identity} {
+			out := redactLog(t, strings.NewReader(input), redact)
+			wantNoLine(t, out, body)
+			if want := "starting\n" + logPlaceholder + "\nready\n"; out != want {
+				t.Errorf("output = %q, want %q", out, want)
+			}
+		}
+	}
+}
+
+// An END header with another label after the BEGIN header on the same line
+// must not stop the hold.
+func TestLogStreamInlineEndHeaderOfAnotherLabel(t *testing.T) {
+	const end = "-----END OPENSSH PRIVATE KEY-----"
+	identity := func(s string) string { return s }
+	body := randomBase64Lines(t, 8, 76)
+	input := "starting\n-----BEGIN OPENSSH PRIVATE KEY----- -----END RSA PRIVATE KEY-----\n" +
+		strings.Join(body, "\n") + "\n" + end + "\nready\n"
+	for _, redact := range []func(string) string{testRedact, identity} {
+		out := redactLog(t, strings.NewReader(input), redact)
+		wantNoLine(t, out, body)
+		if want := "starting\n" + logPlaceholder + "\nready\n"; out != want {
+			t.Errorf("output = %q, want %q", out, want)
+		}
+	}
+}
+
+// An END header and a BEGIN header on one line after key lines from --tail
+// start the hold of the second block.
+func TestLogStreamEndAndBeginAfterKeyTail(t *testing.T) {
+	identity := func(s string) string { return s }
+	tail := randomLongKeyLines(t, 3)
+	body := randomBase64Lines(t, 6, 76)
+	input := strings.Join(tail, "\n") + "\n-----END OPENSSH PRIVATE KEY----- -----BEGIN RSA PRIVATE KEY-----\n" +
+		strings.Join(body, "\n") + "\n-----END RSA PRIVATE KEY-----\nready\n"
+	out := redactLog(t, strings.NewReader(input), identity)
+	wantNoLine(t, out, append(tail, body...))
+	if want := strings.Repeat(logPlaceholder+"\n", len(tail)+1) + "ready\n"; out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+}
+
+// fixtureSecrets fills the placeholders of a pod log fixture. A
+// {{PRIVATE_KEY}} line becomes the lines of the key, each with the timestamp
+// of the placeholder line.
+func fixtureSecrets(t *testing.T, fixture string, secrets map[string]string, keyLines []string) string {
+	t.Helper()
+	var sb strings.Builder
+	for line := range strings.SplitSeq(fixture, "\n") {
+		timestamp, payload := splitTimestamp(line)
+		if payload == "{{PRIVATE_KEY}}" {
+			for i, key := range keyLines {
+				if i > 0 {
+					sb.WriteString("\n")
+				}
+				sb.WriteString(timestamp + key)
+			}
+		} else {
+			for name, value := range secrets {
+				line = strings.ReplaceAll(line, "{{"+name+"}}", value)
+			}
+			sb.WriteString(line)
+		}
+		sb.WriteString("\n")
+	}
+	out := strings.TrimSuffix(sb.String(), "\n")
+	if strings.Contains(out, "{{") {
+		t.Fatal("the fixture has a placeholder with no value")
+	}
+	return out
+}
+
+// The fixtures have the form of kubectl logs output from the API server, with
+// and without --timestamps. The test adds the secrets.
+func TestLogStreamFixtures(t *testing.T) {
+	_, keyLines := testKey(t)
+	secrets := map[string]string{"AWS_ACCESS_KEY_ID": randomAWSKeyID(t)}
+	for _, c := range []struct{ file, query string }{
+		{"testdata/podlog.txt", ""},
+		{"testdata/podlog-timestamps.txt", "?timestamps=true"},
+	} {
+		t.Run(c.file, func(t *testing.T) {
+			fixture, err := os.ReadFile(c.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := fixtureSecrets(t, string(fixture), secrets, keyLines)
+			s := logSession(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = io.WriteString(w, input)
+			})
+			got := do(t, s, "GET", podLogPath+c.query)
+			if got.code != http.StatusOK {
+				t.Fatalf("status code = %d, body %q", got.code, got.body)
+			}
+			wantAbsent(t, got, secrets["AWS_ACCESS_KEY_ID"])
+			wantNoLine(t, got.body, keyLines[1:len(keyLines)-1])
+			if strings.Contains(got.body, "PRIVATE KEY") {
+				t.Errorf("the output has a key header: %q", got.body)
+			}
+			// The lines that the detector does not change pass whole. The
+			// detector rewrites JSON lines and IP addresses.
+			outLines := strings.Split(got.body, "\n")
+			for line := range strings.SplitSeq(string(fixture), "\n") {
+				if strings.Contains(line, "{{") || testRedact(line) != line {
+					continue
+				}
+				if !slices.Contains(outLines, line) {
+					t.Errorf("the output does not have the line %q", line)
+				}
+			}
+		})
 	}
 }
