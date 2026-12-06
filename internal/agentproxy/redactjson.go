@@ -281,6 +281,8 @@ func (p *protector) object(v any, path []any, secret bool) {
 	}
 	if secret {
 		p.maskSecret(obj, path)
+	} else if isHelmRelease(obj) {
+		p.maskHelmRelease(obj, path)
 	}
 	if kind, _ := obj["kind"].(string); secret || kind == "SecretList" {
 		p.maskItems(obj, path)
@@ -309,7 +311,8 @@ func (p *protector) object(v any, path []any, secret bool) {
 }
 
 // nestedSecrets applies the Secret rule to every Secret and SecretList at any
-// depth under v, such as a SecretList in the status of a custom resource.
+// depth under v, such as a SecretList in the status of a custom resource. It
+// also masks every Helm release object at any depth.
 // format.ProcessJSON knows only objects with kind Secret, and the items of a
 // SecretList have no kind. path is the path of v. The function appends to it
 // and restores it, and the mask functions copy it.
@@ -323,6 +326,10 @@ func (p *protector) nestedSecrets(v any, path []any) {
 				p.maskSecret(c, path)
 			case "SecretList":
 				p.maskItems(c, path)
+			default:
+				if isHelmRelease(c) {
+					p.maskHelmRelease(c, path)
+				}
 			}
 			p.nestedSecrets(c, path)
 			path = path[:len(path)-1]
@@ -373,6 +380,46 @@ func (p *protector) maskSecret(obj map[string]any, path []any) {
 	annotations, _ := md["annotations"].(map[string]any)
 	if s, ok := annotations[lastAppliedAnnotation].(string); ok && s != "" {
 		annotations[lastAppliedAnnotation] = p.red.maskLastApplied(s)
+	}
+}
+
+// isHelmRelease reports whether obj is Helm release storage. Helm 3 labels
+// its releases owner=helm and names them sh.helm.release.v1.*. Helm 2 used the
+// label OWNER=TILLER. With the ConfigMap driver the release is a gzip and
+// base64 payload, so the detector cannot see the values in it.
+func isHelmRelease(obj map[string]any) bool {
+	md, _ := obj["metadata"].(map[string]any)
+	if name, _ := md["name"].(string); strings.HasPrefix(name, helmReleasePrefix) {
+		return true
+	}
+	labels, _ := md["labels"].(map[string]any)
+	owner, _ := labels["owner"].(string)
+	tiller, _ := labels["OWNER"].(string)
+	return owner == "helm" || tiller == "TILLER"
+}
+
+// maskHelmRelease replaces every value under data and binaryData of a Helm
+// release object. binaryData keeps the base64 form of the placeholder.
+func (p *protector) maskHelmRelease(obj map[string]any, path []any) {
+	for _, field := range []string{"data", "binaryData"} {
+		switch payload := obj[field].(type) {
+		case nil:
+		case map[string]any:
+			for key, value := range payload {
+				if value == nil || value == "" {
+					continue
+				}
+				masked := p.red.mask(value, false)
+				if field == "binaryData" {
+					masked = p.red.maskData(value)
+				}
+				p.restores = append(p.restores, restore{path: join(path, field, key), value: masked})
+				payload[key] = ""
+			}
+		default:
+			p.restores = append(p.restores, restore{path: join(path, field), value: p.red.mask(payload, field == "binaryData")})
+			obj[field] = ""
+		}
 	}
 }
 
