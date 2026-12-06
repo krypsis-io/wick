@@ -24,7 +24,8 @@ func TestDependencyGuard(t *testing.T) {
 		}
 		return strings.Fields(string(out))
 	}
-	for _, pkg := range []string{"./cmd/wick", "./internal/agentproxy"} {
+	// cmd/wick has its own guard, so that the go test cache cannot skip it.
+	for _, pkg := range []string{"./internal/agentproxy"} {
 		deps := listDeps(pkg)
 		if len(deps) == 0 {
 			t.Fatalf("go list -deps %s returned no packages", pkg)

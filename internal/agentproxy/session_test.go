@@ -68,6 +68,10 @@ func TestMain(m *testing.M) {
 		if err := os.WriteFile(os.Getenv(pluginStateEnv), nil, 0o600); err != nil {
 			os.Exit(1)
 		}
+		// Close the inherited output, so that go test does not wait for this
+		// process after the tests end.
+		_ = os.Stdout.Close()
+		_ = os.Stderr.Close()
 		time.Sleep(20 * time.Second)
 		os.Exit(1)
 	case "fail":
