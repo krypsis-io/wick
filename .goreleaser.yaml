@@ -62,9 +62,6 @@ brews:
 
 krews:
   - name: wick
-    # The krypsis-io/krew-index repository and the token scope for it do not
-    # exist yet. Remove skip_upload after both are in place.
-    skip_upload: true
     ids:
       - default
     repository:
