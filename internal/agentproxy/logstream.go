@@ -39,6 +39,9 @@ var (
 	// anyEnd also matches the END line of a certificate. After base64 lines
 	// with no BEGIN line, the proxy cannot tell which block the lines are from.
 	anyEnd = regexp.MustCompile(`(?i)-----END[ A-Z0-9_-]{0,100}-----`)
+	// logTimestamp is the prefix that the kubelet adds to each line when the
+	// request has timestamps=true.
+	logTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2}) `)
 )
 
 // IsPodLog reports whether req reads the log of a pod. The response stage
@@ -105,6 +108,8 @@ type logBody struct {
 	state     logState
 	held      []byte
 	heldLines int
+	// heldEnd is the END header of the held block, in upper case.
+	heldEnd string
 
 	line []byte
 	out  []byte
@@ -199,50 +204,56 @@ func (b *logBody) readLine() (line, terminator string, truncated bool, err error
 }
 
 func (b *logBody) process(line, terminator string, truncated bool) {
-	switch b.state {
-	case logHold:
+	if b.state == logHold {
 		b.hold(line, terminator, truncated)
 		return
+	}
+	// The key line rules apply to the text after the timestamp. The timestamp
+	// stays in the output.
+	timestamp, payload := splitTimestamp(line)
+	redacted := timestamp + logPlaceholder
+
+	switch b.state {
 	case logKeyTail:
 		switch {
-		case isKeyLine(line):
-			b.emit(logPlaceholder, terminator, false)
+		case isKeyLine(payload):
+			b.emit(redacted, terminator, false)
 			return
-		case isBase64Line(line) && len(line) <= keyLineLength:
+		case isBase64Line(payload) && len(payload) <= keyLineLength:
 			b.state = logKeyTailEnd
-			b.emit(logPlaceholder, terminator, false)
+			b.emit(redacted, terminator, false)
 			return
 		}
-		if b.endLine(line, terminator) {
+		if b.endLine(payload, redacted, terminator) {
 			return
 		}
 	case logKeyTailEnd:
-		if b.endLine(line, terminator) {
+		if b.endLine(payload, redacted, terminator) {
 			return
 		}
 	case logDroppedTail:
 		// A blank line inside the block does not end it.
-		if strings.TrimSpace(line) == "" {
+		if strings.TrimSpace(payload) == "" {
 			b.emit(line, terminator, false)
 			return
 		}
-		if isBase64Line(line) {
-			b.emit(logPlaceholder, terminator, false)
+		if isBase64Line(payload) {
+			b.emit(redacted, terminator, false)
 			return
 		}
-		if b.endLine(line, terminator) {
+		if b.endLine(payload, redacted, terminator) {
 			return
 		}
 	}
 
 	b.state = logNormal
-	if isKeyLine(line) {
+	if isKeyLine(payload) {
 		b.state = logKeyTail
-		b.emit(logPlaceholder, terminator, false)
+		b.emit(redacted, terminator, false)
 		return
 	}
-	if opensKeyBlock(line) {
-		b.state = logHold
+	if end := keyBlockEnd(line); end != "" {
+		b.state, b.heldEnd = logHold, end
 		b.hold(line, terminator, truncated)
 		return
 	}
@@ -250,12 +261,12 @@ func (b *logBody) process(line, terminator string, truncated bool) {
 }
 
 // endLine redacts an END line that follows redacted key lines.
-func (b *logBody) endLine(line, terminator string) bool {
-	if !strings.Contains(line, "-----") || !anyEnd.MatchString(line) {
+func (b *logBody) endLine(payload, redacted, terminator string) bool {
+	if !strings.Contains(payload, "-----") || !anyEnd.MatchString(payload) {
 		return false
 	}
 	b.state = logNormal
-	b.emit(logPlaceholder, terminator, false)
+	b.emit(redacted, terminator, false)
 	return true
 }
 
@@ -265,8 +276,9 @@ func (b *logBody) hold(line, terminator string, truncated bool) {
 	dashes := strings.Contains(line, "-----")
 	// The first line has no END header after its BEGIN header. An END header
 	// before the BEGIN header belongs to earlier text and does not end the
-	// block.
-	ends := b.heldLines > 0 && dashes && keyEnd.MatchString(line)
+	// block. An END header of another block type does not end the block
+	// either, because the key body can continue after it.
+	ends := b.heldLines > 0 && dashes && strings.Contains(strings.ToUpper(line), b.heldEnd)
 	// A second BEGIN line means that the first block has no END line. The
 	// redactor could take the second header as the end of the first block
 	// and pass the second key body.
@@ -330,17 +342,35 @@ func cutAtRune(s string, n int) string {
 	return s[:n]
 }
 
-// opensKeyBlock reports whether line has a private key BEGIN header with no
-// END header after it.
-func opensKeyBlock(line string) bool {
+// keyBlockEnd returns the END header, in upper case, of the private key block
+// that line opens. It returns "" when line has no private key BEGIN header, or
+// has an END header after the BEGIN header.
+func keyBlockEnd(line string) string {
 	if !strings.Contains(line, "-----") {
-		return false
+		return ""
 	}
 	begins := keyBegin.FindAllStringIndex(line, -1)
 	if len(begins) == 0 {
-		return false
+		return ""
 	}
-	return !keyEnd.MatchString(line[begins[len(begins)-1][1]:])
+	last := begins[len(begins)-1]
+	if keyEnd.MatchString(line[last[1]:]) {
+		return ""
+	}
+	// One match can span two BEGIN headers, because the label can have dashes.
+	const marker = "-----BEGIN"
+	header := strings.ToUpper(line[last[0]:last[1]])
+	return "-----END" + header[strings.LastIndex(header, marker)+len(marker):]
+}
+
+// splitTimestamp splits line after a Kubernetes log timestamp. The timestamp
+// is empty when line does not start with one.
+func splitTimestamp(line string) (timestamp, payload string) {
+	if len(line) < 21 || line[4] != '-' || line[10] != 'T' {
+		return "", line
+	}
+	n := len(logTimestamp.FindString(line))
+	return line[:n], line[n:]
 }
 
 // keySurvives reports whether the redacted form of a key block still has a

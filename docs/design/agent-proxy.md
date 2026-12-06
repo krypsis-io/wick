@@ -137,7 +137,8 @@ Structural rules run first. The detector then runs on all remaining strings, thr
 
 - The proxy buffers by line and flushes each line.
 - A private key block is held from its BEGIN line to its END line, up to 64 KiB or 200 lines. On a limit, stream end or disconnect, the proxy drops the block and writes a marker.
-- `kubectl logs --tail` can start inside a key, after the BEGIN line. So a whole line of exactly 64 base64 characters becomes `[REDACTED]`, as do the next shorter base64 line and any END line after it. Plain `wick` does not change.
+- `kubectl logs --tail` can start inside a key, after the BEGIN line. So a whole line of exactly 64 base64 characters becomes `[REDACTED]`, as do the next shorter base64 line and any END line after it. With `timestamps=true`, these rules apply to the text after the timestamp. Plain `wick` does not change.
+- An END line closes a held block only when its label is the label of the BEGIN line.
 - Lines are capped at 1 MiB after redaction.
 - A client disconnect cancels the upstream request. The last partial line goes through the redactor.
 

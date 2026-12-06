@@ -127,7 +127,11 @@ func flush(w http.ResponseWriter) { _ = http.NewResponseController(w).Flush() }
 
 // lineReader reads lines in a goroutine, so that a test can check that no
 // line arrives.
-type lineReader struct{ lines chan string }
+type lineReader struct {
+	lines chan string
+	// err is the error that ended the stream. It is set before lines closes.
+	err error
+}
 
 func newLineReader(r io.Reader) *lineReader {
 	lr := &lineReader{lines: make(chan string, 1024)}
@@ -140,6 +144,7 @@ func newLineReader(r io.Reader) *lineReader {
 				lr.lines <- line
 			}
 			if err != nil {
+				lr.err = err
 				return
 			}
 		}
@@ -174,6 +179,8 @@ func (lr *lineReader) wantNone(t *testing.T) {
 	}
 }
 
+// rest returns the lines up to the end of the stream. A stream that ends with
+// a read error fails the test.
 func (lr *lineReader) rest(t *testing.T) string {
 	t.Helper()
 	var sb strings.Builder
@@ -182,6 +189,9 @@ func (lr *lineReader) rest(t *testing.T) string {
 		select {
 		case line, ok := <-lr.lines:
 			if !ok {
+				if lr.err != io.EOF {
+					t.Fatalf("the stream ended with %v after %q, want a clean end", lr.err, sb.String())
+				}
 				return sb.String()
 			}
 			sb.WriteString(line)
@@ -464,6 +474,88 @@ func TestLogStreamEndHeaderBeforeBeginHeader(t *testing.T) {
 				t.Errorf("the lines around the key block changed: %q", out)
 			}
 		})
+	}
+}
+
+// An END header of another block type inside a held block must not end the
+// hold. The body lines after it have 70 characters, so the 64-character rule
+// does not redact them.
+func TestLogStreamEndHeaderOfAnotherBlockType(t *testing.T) {
+	const begin, end = "-----BEGIN OPENSSH PRIVATE KEY-----", "-----END OPENSSH PRIVATE KEY-----"
+	identity := func(s string) string { return s }
+	body := randomLongKeyLines(t, 8)
+	lines := append(append(append([]string{}, body[:3]...), "rotated -----END RSA PRIVATE KEY-----"), body[3:]...)
+	input := "starting\n" + begin + "\n" + strings.Join(lines, "\n") + "\n" + end + "\nready\n"
+	for _, redact := range []func(string) string{testRedact, identity} {
+		out := redactLog(t, strings.NewReader(input), redact)
+		wantNoLine(t, out, body)
+		if strings.Contains(out, incompleteKeyMarker) {
+			t.Errorf("a complete key block got the marker: %q", out)
+		}
+		if !strings.HasPrefix(out, "starting\n") || !strings.HasSuffix(out, "\nready\n") {
+			t.Errorf("the lines around the key block changed: %q", out)
+		}
+	}
+
+	// The END header can have another letter case than the BEGIN header.
+	out := redactLog(t, strings.NewReader("starting\n"+begin+"\n"+strings.Join(body, "\n")+"\n"+strings.ToLower(end)+"\nready\n"), identity)
+	if want := "starting\n" + logPlaceholder + "\nready\n"; out != want {
+		wantNoLine(t, out, body)
+		t.Errorf("output = %q, want %q", out, want)
+	}
+}
+
+// The key line rules apply to the text after a Kubernetes timestamp.
+func TestLogStreamTimestampedKeyLines(t *testing.T) {
+	const stamp = "2026-01-02T03:04:05.000000000Z "
+	identity := func(s string) string { return s }
+	stamped := func(lines ...string) string {
+		var sb strings.Builder
+		for _, line := range lines {
+			sb.WriteString(stamp + line + "\n")
+		}
+		return sb.String()
+	}
+	redacted := func(n int) string { return strings.Repeat(stamp+logPlaceholder+"\n", n) }
+
+	// The log starts inside the key, after the BEGIN line.
+	_, keyLines := testKey(t)
+	tail := keyLines[3:]
+	out := redactLog(t, strings.NewReader(stamped("starting")+stamped(tail...)+stamped("ready")), identity)
+	if want := stamped("starting") + redacted(len(tail)) + stamped("ready"); out != want {
+		wantNoLine(t, out, keyLines)
+		t.Errorf("output = %q, want %q", out, want)
+	}
+
+	// The block reaches the line limit. Its other lines have 70 characters.
+	body := randomLongKeyLines(t, 260)
+	lines := append(append(append([]string{}, body[:220]...), ""), body[220:]...)
+	input := stamped("starting", "-----BEGIN OPENSSH PRIVATE KEY-----") + stamped(lines...) +
+		stamped("-----END OPENSSH PRIVATE KEY-----", "ready")
+	out = redactLog(t, strings.NewReader(input), identity)
+	wantNoLine(t, out, body)
+	if strings.Count(out, incompleteKeyMarker+"\n") != 1 {
+		t.Errorf("the output does not have one marker: %.200q", out)
+	}
+	if strings.Contains(out, "PRIVATE KEY") {
+		t.Errorf("the output has a key header: %.200q", out)
+	}
+	if !strings.HasPrefix(out, stamped("starting")) || !strings.HasSuffix(out, "\n"+stamped("ready")) {
+		t.Errorf("the lines around the key block changed: %.200q", out)
+	}
+
+	// Other timestamp forms, and text that is not a timestamp.
+	full := randomKeyLine(t)
+	for _, c := range []struct{ prefix, want string }{
+		{"2026-01-02T03:04:05Z ", "2026-01-02T03:04:05Z " + logPlaceholder},
+		{"2026-01-02T03:04:05.123456789+02:00 ", "2026-01-02T03:04:05.123456789+02:00 " + logPlaceholder},
+		{"2026-01-02T03:04:05.000000000Z  ", "2026-01-02T03:04:05.000000000Z  " + full},
+		{"2026-01-02 03:04:05 ", "2026-01-02 03:04:05 " + full},
+		{"INFO 2026-01-02T03:04:05Z ", "INFO 2026-01-02T03:04:05Z " + full},
+	} {
+		if out := redactLog(t, strings.NewReader(c.prefix+full+"\n"), identity); out != c.want+"\n" {
+			t.Errorf("prefix %q: output = %q, want %q", c.prefix, out, c.want+"\n")
+		}
 	}
 }
 
