@@ -141,7 +141,12 @@ func newHookRedactor() (func(string) string, error) {
 		return nil, err
 	}
 	return func(s string) string {
-		out, _ := format.Process(s, detector, replacer)
+		out, findings := format.Process(s, detector, replacer)
+		// format.Process can reformat JSON with no findings. The hook must not
+		// change output that has nothing to redact.
+		if len(findings) == 0 {
+			return s
+		}
 		return out
 	}, nil
 }

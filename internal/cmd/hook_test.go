@@ -273,6 +273,9 @@ func TestClaudeCodeHook_NoFindings(t *testing.T) {
 		`{"tool_name":"mcp__x__y","tool_response":"hello"}`,
 		`{"tool_name":"mcp__x__y","tool_response":[{"type":"text","text":"hello"},{"type":"image","data":"AAAA","mimeType":"image/png"}]}`,
 		`{"tool_name":"mcp__x__y","tool_response":[]}`,
+		// JSON output with nothing to redact must not come back reformatted.
+		`{"tool_name":"Bash","tool_response":{"stdout":"{\"answer\": 1}\n","stderr":"","interrupted":false,"isImage":false}}`,
+		`{"tool_name":"mcp__x__y","tool_response":"{\"answer\": 1}"}`,
 	} {
 		out, err := claudeCodeHook([]byte(in), nil, newHookRedactor)
 		if err != nil || len(out) != 0 {
