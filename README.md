@@ -186,7 +186,7 @@ Other limits:
 
 ## Use with Claude Code
 
-`wick hook claude-code` runs as a Claude Code `PostToolUse` hook. It redacts the `stdout` and `stderr` of Bash calls and the text of MCP tool results before the model sees them. It uses the same detector and configuration as plain `wick`. It needs Claude Code 2.1.121 or later. Older versions do not apply the replacement to Bash output.
+`wick hook claude-code` runs as a Claude Code `PostToolUse` hook. It redacts the `stdout` and `stderr` of Bash calls and the text of MCP tool results before the model sees them. It uses the same detector as plain `wick`. The agent can write `.wick.yaml`, so the hook reads only `patterns` and `blocklist` from that file, as `wick run` does. The output always uses `[REDACTED]`. IP addresses are redacted, as in plain `wick`. It needs Claude Code 2.1.121 or later. Older versions do not apply the replacement to Bash output.
 
 Print the settings:
 
@@ -196,12 +196,13 @@ wick hook install
 
 Add the printed settings to a Claude Code settings file, such as `~/.claude/settings.json`. `wick hook install` does not edit any file. The `wick` binary must be on the `PATH` of Claude Code.
 
-When nothing is redacted, the hook writes nothing and the model gets the original output. When the hook cannot redact the output, the model gets `[wick: redaction failed]` in place of the text, and the error goes to stderr. The hook always exits 0.
+When nothing is redacted, the hook writes nothing and the model gets the original output. When the hook cannot redact the output, or when redaction takes more than 20 seconds, the model gets `[wick: redaction failed]` in place of the text, and the error goes to stderr. The hook always exits 0.
 
 Limits:
 
+- A Bash command that exits non-zero, or an MCP result with `isError` set, goes to the `PostToolUseFailure` event. That event cannot replace the output, so the model gets the original output.
 - Other tools, such as Read and Grep, are not covered. The agent can write a secret to a file and read it with one of these tools.
-- MCP content blocks other than text, such as images and resources, are not changed.
+- MCP content blocks other than text and embedded resource text, such as images and resource blobs, are not changed.
 - The hook does not support `--tokenize`.
 - The raw output still exists in Claude Code. The transcript file and telemetry can hold it.
 - When `wick` is missing, or when the hook times out or the input has no tool name, Claude Code gives the model the original output.
