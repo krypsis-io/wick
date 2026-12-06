@@ -32,6 +32,9 @@ type ResponseOptions struct {
 	// Detector is the detector of the session. The agent policy decides
 	// whether its IP address rules are on.
 	Detector *detect.Detector
+	// Replacer gives the text for each sensitive value. A *Tokens gives
+	// stable tokens. The response stage uses the same Replacer for JSON
+	// bodies, watch streams, pod logs and proxy errors.
 	Replacer redact.Replacer
 }
 

@@ -27,6 +27,29 @@ type TokenMap struct {
 	entries map[string]*TokenEntry // keyed by replacement token
 }
 
+// NewTokenMap returns a TokenMap that holds a copy of entries. The map is
+// keyed by replacement, so when two entries have the same Replacement, the
+// later entry replaces the earlier one.
+func NewTokenMap(entries []TokenEntry) TokenMap {
+	tm := TokenMap{entries: make(map[string]*TokenEntry, len(entries))}
+	for _, e := range entries {
+		tm.entries[e.Replacement] = &e
+	}
+	return tm
+}
+
+// Entries returns a copy of the entries of tm, in no fixed order. The
+// entries hold the plaintext original values, so treat them as sensitive.
+func (tm TokenMap) Entries() []TokenEntry {
+	out := make([]TokenEntry, 0, len(tm.entries))
+	for _, e := range tm.entries {
+		if e != nil {
+			out = append(out, *e)
+		}
+	}
+	return out
+}
+
 // GenerateKey generates a random 256-bit AES key, returning it as a
 // base64-encoded string suitable for use with Dehydrate and Rehydrate.
 func GenerateKey() (string, error) {
@@ -101,7 +124,7 @@ func LoadTokenMap(key []byte, path string) (TokenMap, error) {
 	if len(key) != 32 {
 		return TokenMap{}, fmt.Errorf("key must be 256 bits (32 bytes), got %d", len(key))
 	}
-	ciphertext, err := os.ReadFile(path)
+	ciphertext, err := readTokenFile(path)
 	if err != nil {
 		return TokenMap{}, fmt.Errorf("reading token file: %w", err)
 	}
@@ -130,5 +153,29 @@ func LoadTokenMap(key []byte, path string) (TokenMap, error) {
 	if err := json.Unmarshal(plaintext, &entries); err != nil {
 		return TokenMap{}, fmt.Errorf("parsing token map: %w", err)
 	}
+	for token, e := range entries {
+		if e == nil {
+			return TokenMap{}, fmt.Errorf("parsing token map: the entry for %q is null", token)
+		}
+	}
 	return TokenMap{entries: entries}, nil
+}
+
+// maxTokenFileBytes is the largest token map file that LoadTokenMap reads.
+var maxTokenFileBytes int64 = 256 << 20
+
+func readTokenFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxTokenFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxTokenFileBytes {
+		return nil, fmt.Errorf("the file is larger than %d bytes", maxTokenFileBytes)
+	}
+	return data, nil
 }

@@ -159,3 +159,29 @@ func decodeYAML(s string) (any, error) {
 		docs = append(docs, v)
 	}
 }
+
+func TestNewTokenMap(t *testing.T) {
+	want := []wick.TokenEntry{
+		{Original: "first value", Replacement: "[RULE-1]", Category: "secret", RuleID: "rule", Count: 2},
+		{Original: "second value", Replacement: "[RULE-2]", Category: "secret", RuleID: "rule", Count: 1},
+	}
+	tm := wick.NewTokenMap(want)
+	want[0].Original = "changed"
+
+	got, err := wick.Rehydrate("[RULE-1] and [RULE-2]", tm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "first value and second value" {
+		t.Errorf("Rehydrate = %q", got)
+	}
+	entries := tm.Entries()
+	if len(entries) != 2 {
+		t.Fatalf("Entries returned %d entries, want 2", len(entries))
+	}
+	for _, e := range entries {
+		if e.Original != "first value" && e.Original != "second value" {
+			t.Errorf("unexpected entry %+v", e)
+		}
+	}
+}

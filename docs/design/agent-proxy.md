@@ -172,7 +172,7 @@ Structural rules run first. The detector then runs on all remaining strings, thr
 
 - `--tokenize` gives stable tokens, so the agent can tell two secrets apart.
 - The session key and token map stay in memory. Nothing goes to the keychain or disk unless the user passes `--save-tokens FILE`.
-- The token map is limited to 100k entries and a byte cap. Past a limit, new values become plain `[REDACTED]`.
+- The token map is limited to 100k entries and 32 MiB of values and tokens. Past a limit, new values become plain `[REDACTED]`. Values that already have a token keep it.
 - One value maps to one token when responses run at the same time. A race test proves this.
 
 ### Limits
