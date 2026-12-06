@@ -212,6 +212,8 @@ func TestWatchTableKeepsNameCell(t *testing.T) {
 		`{"type":"ADDED","object":` + table + `"columnDefinitions":[{"name":"Note"},{"name":"Name"}],` + row(ipShaped, key) + `}}`,
 		`{"type":"MODIFIED","object":` + table + `"columnDefinitions":null,` + row(ipShaped, key) + `}}`,
 		`{"type":"ADDED","object":` + table + `"columnDefinitions":[],` + row(phoneShaped, ipShaped) + `}}`,
+		// An object that is not a Table does not change the name columns.
+		`{"type":"ADDED","object":{"kind":"Widget","apiVersion":"example.com/v1","metadata":{"name":"w"},"columnDefinitions":[{"name":"Name"},{"name":"Note"}]}}`,
 		`{"type":"DELETED","object":` + table + row(ipShaped, phoneShaped) + `}}`,
 	}
 	s := responderSession(t, testResponder(t, true, nil), serveJSON(strings.Join(events, "\n")+"\n"))
@@ -222,7 +224,10 @@ func TestWatchTableKeepsNameCell(t *testing.T) {
 	if len(lines) != len(events) {
 		t.Fatalf("the stream has %d lines, want %d: %s", len(lines), len(events), got.body)
 	}
-	for i, name := range []string{ipShaped, ipShaped, phoneShaped, ipShaped} {
+	for i, name := range []string{ipShaped, ipShaped, phoneShaped, "", ipShaped} {
+		if name == "" {
+			continue
+		}
 		cells := at(t, decodeBody(t, lines[i]), "object", "rows", 0, "cells").([]any)
 		if cells[0] != "[REDACTED]" || cells[1] != name {
 			t.Errorf("event %d cells = %v, want [[REDACTED] %s]", i, cells, name)

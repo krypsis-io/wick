@@ -540,7 +540,7 @@ func (r *redactor) body(raw map[string]json.RawMessage, secret, collection bool)
 		delete(raw, key)
 	}
 	names := nameColumns(obj)
-	if columns, _ := obj["columnDefinitions"].([]any); len(columns) > 0 {
+	if columns, _ := obj["columnDefinitions"].([]any); len(columns) > 0 && isTable(obj) {
 		r.tableNames = names
 	} else if field == "rows" {
 		names = r.tableNames
