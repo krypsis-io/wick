@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -68,10 +69,25 @@ func loadPolicyFile(path string) (*Policy, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("agentproxy: the policy file path %q is not absolute", path)
 	}
-	f, err := os.Open(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return BuiltinPolicy(), nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("agentproxy: cannot read the policy file: %w", err)
+	}
+	// A symbolic link or a file that other users can write would let someone
+	// other than the owner change the policy.
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return nil, fmt.Errorf("agentproxy: the policy file %s is a symbolic link", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("agentproxy: the policy file %s is not a regular file", path)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+		return nil, fmt.Errorf("agentproxy: the policy file %s can be written by other users (mode %v)", path, info.Mode().Perm())
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("agentproxy: cannot read the policy file: %w", err)
 	}

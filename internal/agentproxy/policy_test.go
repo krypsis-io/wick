@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -869,5 +870,39 @@ func TestPolicyInASession(t *testing.T) {
 		if last.Method != c.method || last.URL.RequestURI() != c.target {
 			t.Errorf("the upstream received %s %s, want %s %s", last.Method, last.URL.RequestURI(), c.method, c.target)
 		}
+	}
+}
+
+// Someone other than the owner must not be able to change the policy through
+// a symbolic link or a file that other users can write.
+func TestLoadPolicyRejectsUnsafeFiles(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.yaml")
+	writeFile(t, real, "redact_ips: true\n")
+
+	link := filepath.Join(dir, "link.yaml")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("cannot create a symbolic link: %v", err)
+	}
+	if p, err := loadPolicyFile(link); err == nil {
+		t.Errorf("loadPolicyFile(symbolic link) = %+v, want an error", p)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	writable := filepath.Join(dir, "writable.yaml")
+	writeFile(t, writable, "redact_ips: true\n")
+	if err := os.Chmod(writable, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := loadPolicyFile(writable); err == nil {
+		t.Errorf("loadPolicyFile(mode 0666) = %+v, want an error", p)
+	}
+	if err := os.Chmod(writable, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPolicyFile(writable); err != nil {
+		t.Errorf("loadPolicyFile(mode 0644): %v", err)
 	}
 }
