@@ -13,9 +13,12 @@ var errEventTooLarge = errors.New("a watch event is larger than the limit of the
 // eventReader stops the JSON decoder from reading more than limit bytes past
 // the start of the current event. The decoder asks for more bytes only while
 // the current event is not complete, so a read with no room left means that
-// the event is over the limit.
+// the event is over the limit. It also adds each byte to the slot as it
+// arrives, so that the bytes of an event that is not complete yet, and the
+// read-ahead of the decoder, count toward the in-flight byte limit.
 type eventReader struct {
 	src   io.Reader
+	slot  *slot
 	limit int64
 	// read counts all bytes from src. start is the offset of the event that
 	// the decoder reads now.
@@ -31,6 +34,9 @@ func (e *eventReader) Read(p []byte) (int, error) {
 		p = p[:room]
 	}
 	n, err := e.src.Read(p)
+	if n > 0 && !e.slot.hold(int64(n)) {
+		return 0, errInFlightBytes
+	}
 	e.read += int64(n)
 	return n, err
 }
@@ -47,26 +53,28 @@ type watchBody struct {
 	slot     *slot
 
 	pending []byte
-	held    int64
+	// freed is the offset up to which the bytes from src are no longer held
+	// in the slot.
+	freed   int64
 	done    bool
 	closing sync.Once
 }
 
 func newWatchBody(upstream io.ReadCloser, red *redactor, secret bool, s *slot, limit int64) *watchBody {
-	src := &eventReader{src: upstream, limit: limit}
+	src := &eventReader{src: upstream, slot: s, limit: limit}
 	dec := json.NewDecoder(src)
 	return &watchBody{upstream: upstream, src: src, dec: dec, red: red, secret: secret, slot: s}
 }
 
 func (w *watchBody) Read(p []byte) (int, error) {
 	for len(w.pending) == 0 {
-		if w.held > 0 {
-			w.slot.drop(w.held)
-			w.held = 0
-		}
 		if w.done {
+			w.free(w.src.read)
 			return 0, io.EOF
 		}
+		// The agent has the last event, so its bytes are free. Bytes that
+		// the decoder read ahead stay held.
+		w.free(w.dec.InputOffset())
 		w.next()
 	}
 	n := copy(p, w.pending)
@@ -86,12 +94,6 @@ func (w *watchBody) next() {
 		w.fail(decodeError(err))
 		return
 	}
-	size := w.dec.InputOffset() - w.src.start
-	if !w.slot.hold(size) {
-		w.fail(errInFlightBytes)
-		return
-	}
-	w.held = size
 	line, err := w.red.event(ev, w.secret)
 	if err != nil {
 		w.fail(err)
@@ -105,6 +107,7 @@ func (w *watchBody) next() {
 func (w *watchBody) fail(err error) {
 	w.done = true
 	_ = w.upstream.Close()
+	w.free(w.src.read)
 	line, encodeErr := encodeJSON(map[string]any{
 		"type": "ERROR",
 		"object": status{
@@ -119,6 +122,14 @@ func (w *watchBody) fail(err error) {
 		line = nil
 	}
 	w.pending = line
+}
+
+// free drops the bytes before offset from the slot.
+func (w *watchBody) free(offset int64) {
+	if offset > w.freed {
+		w.slot.drop(offset - w.freed)
+		w.freed = offset
+	}
 }
 
 func (w *watchBody) Close() error {

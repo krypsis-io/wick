@@ -2,6 +2,7 @@ package agentproxy
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -226,5 +227,51 @@ func TestWatchTableKeepsNameCell(t *testing.T) {
 		if cells[0] != "[REDACTED]" || cells[1] != name {
 			t.Errorf("event %d cells = %v, want [[REDACTED] %s]", i, cells, name)
 		}
+	}
+}
+
+// The bytes of an event that has not ended count toward the in-flight byte
+// limit while the upstream pauses inside the event.
+func TestWatchPartialEventCountsTowardInFlightBytes(t *testing.T) {
+	marker := randomToken(t)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, watchEvent("ADDED", "a", "first")+"\n")
+		_, _ = io.WriteString(w, `{"type":"ADDED","object":{"kind":"Pod","note":"`+marker+strings.Repeat("a", 8192))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	responder := testResponder(t, false, func(l *limits) { l.inFlight = 4096 })
+	s := responderSession(t, responder, handler)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+s.Addr()+"/api/v1/pods?watch=true", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Token())
+	client := sessionClient(t, s)
+	client.Timeout = 0
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("the watch did not open: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("the stream did not end with an error event while the upstream paused inside an event: %v", err)
+	}
+	got := result{code: resp.StatusCode, header: resp.Header, body: string(body)}
+	wantOK(t, got)
+	wantAbsent(t, got, marker)
+	wantStreamError(t, got.body, 1)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for responder.limiter.bytes.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bytes are still held after the stream closed", responder.limiter.bytes.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

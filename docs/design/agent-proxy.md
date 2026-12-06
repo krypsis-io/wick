@@ -166,7 +166,9 @@ Structural rules run first. The detector then runs on all remaining strings, thr
 | Watch event | 8 MiB |
 | Regular requests in flight | 32 |
 | Watches and log follows in flight | 64, separate from regular requests |
-| Total in-flight response bytes | 128 MiB of upstream body |
+| Total in-flight response bytes | 128 MiB of upstream body, for buffered JSON bodies and watch streams only |
+
+The in-flight byte counter covers the JSON bodies that the proxy reads whole, and the watch bytes that the proxy has read from the upstream but the agent does not have yet, including an event that is not complete. Pod logs and `/healthz` bodies do not count toward it. It is not a cap on all upstream body bytes.
 
 Over a request limit, the proxy returns 429. A body over the body limit returns 502. Watches and log follows hold a slot for their whole life, so a separate cap keeps short reads working. The values are estimates. Running out of memory ends the session, which fails closed.
 
