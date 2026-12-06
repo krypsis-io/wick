@@ -20,13 +20,17 @@ import (
 )
 
 // wickRun is one `wick run` session. The agent is a shell that writes its
-// KUBECONFIG and KUBECACHEDIR to a file and then sleeps, so that the test can
-// run kubectl with the environment of the agent.
+// KUBECONFIG, KUBECACHEDIR and process ID to a file and then sleeps, so that
+// the test can run kubectl with the environment of the agent.
 type wickRun struct {
-	cmd    *exec.Cmd
-	stderr bytes.Buffer
-	audit  string
-	proxy  *proxy
+	cmd      *exec.Cmd
+	stderr   bytes.Buffer
+	audit    string
+	proxy    *proxy
+	agentPID int
+	// done is closed when wick has exited and waitErr is set.
+	done    chan struct{}
+	waitErr error
 }
 
 // wickEnv is the environment of the wick binary in the tests. KUBECONFIG
@@ -46,7 +50,7 @@ func startWickRun(t *testing.T) *wickRun {
 	dir := t.TempDir()
 	handoff := filepath.Join(dir, "handoff")
 	w := &wickRun{audit: filepath.Join(dir, "audit.jsonl")}
-	script := `printf '%s\n%s\n' "$KUBECONFIG" "$KUBECACHEDIR" > "$0.tmp" && mv "$0.tmp" "$0" && exec sleep 600`
+	script := `printf '%s\n%s\n%s\n' "$KUBECONFIG" "$KUBECACHEDIR" "$$" > "$0.tmp" && mv "$0.tmp" "$0" && exec sleep 600`
 	w.cmd = exec.Command(env.wick, "run", "--kubeconfig", env.kubeconfig, "--context", env.context, "--audit", w.audit, "--", "sh", "-c", script, handoff)
 	w.cmd.Dir = env.home
 	w.cmd.Env = wickEnv()
@@ -54,10 +58,28 @@ func startWickRun(t *testing.T) *wickRun {
 	if err := w.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	w.done = make(chan struct{})
+	go func() {
+		w.waitErr = w.cmd.Wait()
+		close(w.done)
+	}()
+	// The agent holds the stderr pipe of wick, so Wait returns only after
+	// the agent has exited too.
 	t.Cleanup(func() {
-		if w.cmd.ProcessState == nil {
+		select {
+		case <-w.done:
+			return
+		default:
+		}
+		_ = w.cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-w.done:
+		case <-time.After(10 * time.Second):
+			if agent, err := os.FindProcess(w.agentPID); err == nil {
+				_ = agent.Kill()
+			}
 			_ = w.cmd.Process.Kill()
-			_ = w.cmd.Wait()
+			<-w.done
 		}
 	})
 
@@ -66,9 +88,14 @@ func startWickRun(t *testing.T) *wickRun {
 		data, err := os.ReadFile(handoff)
 		if err == nil {
 			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-			if len(lines) != 2 {
+			pid := 0
+			if len(lines) == 3 {
+				pid, _ = strconv.Atoi(lines[2])
+			}
+			if pid <= 0 {
 				t.Fatalf("the agent wrote %q", data)
 			}
+			w.agentPID = pid
 			w.proxy = &proxy{kubeconfig: lines[0], cacheDir: lines[1], fromEnv: true}
 			return w
 		}
@@ -86,10 +113,9 @@ func (w *wickRun) stop(t *testing.T) (int, string) {
 	if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- w.cmd.Wait() }()
 	select {
-	case err := <-done:
+	case <-w.done:
+		err := w.waitErr
 		var exit *exec.ExitError
 		switch {
 		case err == nil:
@@ -126,6 +152,7 @@ func (o *streamOutput) String() string {
 // stream is a kubectl command that keeps running, such as a watch or a log
 // follow.
 type stream struct {
+	cmd    *exec.Cmd
 	args   string
 	out    streamOutput
 	stderr streamOutput
@@ -136,7 +163,7 @@ type stream struct {
 func startStream(t *testing.T, p *proxy, args ...string) *stream {
 	t.Helper()
 	cmd := p.command(args...)
-	s := &stream{args: strings.Join(args, " "), exited: make(chan struct{})}
+	s := &stream{cmd: cmd, args: strings.Join(args, " "), exited: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = &s.out, &s.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -145,11 +172,15 @@ func startStream(t *testing.T, p *proxy, args ...string) *stream {
 		_ = cmd.Wait()
 		close(s.exited)
 	}()
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		<-s.exited
-	})
+	t.Cleanup(s.stop)
 	return s
+}
+
+// stop ends the stream and returns when kubectl has exited and all its
+// output is collected.
+func (s *stream) stop() {
+	_ = s.cmd.Process.Kill()
+	<-s.exited
 }
 
 // waitFor waits until match returns true for the output of the stream. The
@@ -241,6 +272,7 @@ func TestWickRun(t *testing.T) {
 			flat := strings.ReplaceAll(s, " ", "")
 			return strings.Contains(flat, `"name":"`+name+`"`) && strings.Contains(flat, `"type":"ADDED"`)
 		})
+		watch.stop()
 		checkNoSecret(t, "watch output", watch.out.String()+watch.stderr.String(), []secret{{"ConfigMap value", watchValue}})
 		if !strings.Contains(watch.out.String(), "aws_access_key_id=[REDACTED]") {
 			t.Errorf("the watch output does not hold the redacted value:\n%s", watch.out.String())
@@ -292,6 +324,7 @@ func TestWickRun(t *testing.T) {
 		// The pod prints one line each second. Two more lines while kubectl
 		// still follows show that the proxy flushes each line.
 		follow.waitFor(t, "two more tick lines", func(s string) bool { return last(s) >= first+2 })
+		follow.stop()
 		checkNoSecret(t, "log follow output", follow.out.String()+follow.stderr.String(), []secret{{"ticker key", tickerValue}})
 	})
 
