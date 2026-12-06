@@ -66,7 +66,14 @@ func TestParseRequest(t *testing.T) {
 		{"GET", "/apis/apps", Request{Verb: "get"}},
 		{"GET", "/apis/apps/v1", Request{Verb: "get"}},
 		{"GET", "/api/v1/watch", Request{Verb: "get"}},
-		{"POST", "/version", Request{Verb: "create"}},
+		{"GET", "/api/v1/proxy", Request{Verb: "get"}},
+		{"POST", "/version", Request{Verb: "post"}},
+		{"HEAD", "/version", Request{Verb: "head"}},
+		{"DELETE", "/apis/apps/v1", Request{Verb: "delete"}},
+
+		{"HEAD", "/api/v1/namespaces/payments/pods/web", Request{Verb: "get", IsResource: true, Version: "v1", Namespace: "payments", Resource: "pods", Name: "web"}},
+		{"GET", "/api/v1/proxy/nodes/n1/metrics", Request{Verb: "proxy", IsResource: true, Version: "v1", Resource: "nodes", Name: "n1"}},
+		{"POST", "/api/v1/proxy/namespaces/payments/services/web/admin", Request{Verb: "proxy", IsResource: true, Version: "v1", Namespace: "payments", Resource: "services", Name: "web"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.target, func(t *testing.T) {

@@ -11,8 +11,9 @@ import (
 // classify it.
 type Request struct {
 	// Verb is get, list, watch, create, update, patch, delete or
-	// deletecollection for a resource request. For a non-resource request it
-	// is the lower-case HTTP method.
+	// deletecollection for a resource request, or proxy for the removed
+	// /api/v1/proxy path form. For a non-resource request it is the lower-case
+	// HTTP method.
 	Verb string
 	// IsResource is false for paths such as /version, /healthz and /apis.
 	IsResource bool
@@ -55,7 +56,7 @@ func ParseRequest(method string, u *url.URL) (*Request, error) {
 	if u.RawPath != "" || !strings.HasPrefix(u.Path, "/") {
 		return nil, errPathNotClean
 	}
-	req := &Request{Verb: verb, Path: u.Path}
+	req := &Request{Verb: strings.ToLower(method), Path: u.Path}
 	if u.Path == "/" {
 		return req, nil
 	}
@@ -76,17 +77,20 @@ func ParseRequest(method string, u *url.URL) (*Request, error) {
 		return req, nil
 	}
 
-	// /api/v1/watch/... is the deprecated watch form.
-	legacyWatch := false
-	if parts[0] == "watch" {
+	// /api/v1/watch/... is the deprecated watch form. /api/v1/proxy/... is a
+	// proxy form that current API servers no longer serve. The API server
+	// gives both forms the prefix as the verb for every method.
+	prefixVerb := ""
+	if parts[0] == "watch" || parts[0] == "proxy" {
 		if len(parts) == 1 {
 			return req, nil
 		}
-		legacyWatch = true
+		prefixVerb = parts[0]
 		parts = parts[1:]
 	}
 
 	req.IsResource = true
+	req.Verb = verb
 	req.Group = group
 	req.Version = version
 
@@ -104,14 +108,15 @@ func ParseRequest(method string, u *url.URL) (*Request, error) {
 	if len(parts) >= 2 {
 		req.Name = parts[1]
 	}
-	if len(parts) >= 3 {
+	// In the proxy form, the segments after the name are the path of the
+	// proxied request.
+	if len(parts) >= 3 && prefixVerb != "proxy" {
 		req.Subresource = parts[2]
 	}
 
 	switch {
-	case legacyWatch:
-		// The API server gives this form the watch verb for every method.
-		req.Verb = "watch"
+	case prefixVerb != "":
+		req.Verb = prefixVerb
 	case req.Name == "" && verb == "get":
 		req.Verb = "list"
 		if isWatch(u.Query()) {
