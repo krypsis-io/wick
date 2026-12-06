@@ -14,6 +14,9 @@ func TestDependencyGuard(t *testing.T) {
 		"k8s.io/client-go/kubernetes",
 		"k8s.io/client-go/discovery",
 		"k8s.io/client-go/restmapper",
+		// A session keeps its token map in memory. Only the CLI uses the
+		// system keychain.
+		"github.com/zalando/go-keyring",
 	}
 	listDeps := func(pkg string) []string {
 		cmd := exec.Command("go", "list", "-deps", pkg)

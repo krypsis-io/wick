@@ -27,6 +27,24 @@ type TokenMap struct {
 	entries map[string]*TokenEntry // keyed by replacement token
 }
 
+// NewTokenMap returns a TokenMap that holds a copy of entries.
+func NewTokenMap(entries []TokenEntry) TokenMap {
+	tm := TokenMap{entries: make(map[string]*TokenEntry, len(entries))}
+	for _, e := range entries {
+		tm.entries[e.Replacement] = &e
+	}
+	return tm
+}
+
+// Entries returns a copy of the entries of tm, in no fixed order.
+func (tm TokenMap) Entries() []TokenEntry {
+	out := make([]TokenEntry, 0, len(tm.entries))
+	for _, e := range tm.entries {
+		out = append(out, *e)
+	}
+	return out
+}
+
 // GenerateKey generates a random 256-bit AES key, returning it as a
 // base64-encoded string suitable for use with Dehydrate and Rehydrate.
 func GenerateKey() (string, error) {
