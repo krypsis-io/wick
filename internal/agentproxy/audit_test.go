@@ -14,6 +14,8 @@ import (
 type eventLog struct {
 	mu     sync.Mutex
 	events []Event
+	// seen is the number of events that last has returned.
+	seen int
 }
 
 func (l *eventLog) record(ev Event) {
@@ -22,14 +24,26 @@ func (l *eventLog) record(ev Event) {
 	l.events = append(l.events, ev)
 }
 
+// last waits for an event that it has not returned yet. The session records
+// a request in a deferred call, which can run after the agent has the
+// response.
 func (l *eventLog) last(t *testing.T) Event {
 	t.Helper()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.events) == 0 {
-		t.Fatal("the session recorded no event")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		l.mu.Lock()
+		if len(l.events) > l.seen {
+			l.seen = len(l.events)
+			ev := l.events[len(l.events)-1]
+			l.mu.Unlock()
+			return ev
+		}
+		l.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("the session recorded no new event")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return l.events[len(l.events)-1]
 }
 
 func (l *eventLog) len() int {
