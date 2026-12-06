@@ -12,9 +12,9 @@ const (
 	maxRegularRequests = 32
 	maxStreamRequests  = 64
 	// maxInFlightBytes limits the upstream body bytes that all responses hold
-	// at the same time. BenchmarkList10k measured a peak heap of about 9
-	// times the body size for a list of 10k items, so this value keeps the
-	// response stage near 1.2 GiB.
+	// at the same time. BenchmarkList10k sampled a peak process heap of
+	// about 9 times the body size for a list of 10k items. Scaled to this
+	// value, that estimate is about 1.2 GiB.
 	maxInFlightBytes = 128 << 20
 	maxHealthzBytes  = 256
 )
