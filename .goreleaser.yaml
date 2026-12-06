@@ -37,6 +37,9 @@ archives:
     files:
       - LICENSE
       - README.md
+      - src: kubectl_complete-wick
+        info:
+          mode: 0755
 
 brews:
   - name: wick
@@ -48,8 +51,42 @@ brews:
     homepage: "https://github.com/krypsis-io/wick"
     description: "Redact secrets and PII from logs and command output before you share them"
     license: "Apache-2.0"
+    install: |
+      bin.install "wick"
+      bin.install "kubectl_complete-wick"
+      bin.install_symlink "wick" => "kubectl-wick"
     test: |
       system "#{bin}/wick", "version"
+      system "#{bin}/kubectl-wick", "version"
+    commit_msg_template: "chore: update wick to {{ .Tag }}"
+
+krews:
+  - name: wick
+    # The krypsis-io/krew-index repository and the token scope for it do not
+    # exist yet. Remove skip_upload after both are in place.
+    skip_upload: true
+    ids:
+      - default
+    repository:
+      owner: krypsis-io
+      name: krew-index
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: "https://github.com/krypsis-io/wick"
+    short_description: "Redact secrets from Kubernetes API responses for AI agents"
+    description: |
+      wick run starts a local, read-only proxy in front of the Kubernetes API
+      server and runs an AI agent through it. The proxy redacts Secret data,
+      environment values, logs and other responses before the agent sees them.
+      The proxy is a guardrail, not a security boundary. The agent runs as your
+      user and can still use your real kubeconfig. wick run and wick proxy do
+      not run on Windows.
+    caveats: |
+      Put the flags of kubectl wick after "wick", for example:
+        kubectl wick run --context staging -- claude
+
+      krew does not install the kubectl_complete-wick completion script.
+      For tab completion, copy it from the release archive to a directory
+      on your PATH.
     commit_msg_template: "chore: update wick to {{ .Tag }}"
 
 checksum:

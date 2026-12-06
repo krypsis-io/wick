@@ -79,6 +79,9 @@ type runOptions struct {
 
 // Execute runs the root command.
 func Execute() {
+	if pluginMode(os.Args[0]) {
+		usePluginName(rootCmd)
+	}
 	err := rootCmd.Execute()
 	var exit *exitError
 	if err != nil && !errors.Is(err, errFindingsPresent) && !errors.As(err, &exit) {

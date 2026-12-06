@@ -1,6 +1,9 @@
 #!/bin/sh
 # Wick installer — https://github.com/krypsis-io/wick
 #
+# Installs wick, a kubectl-wick symlink for the kubectl plugin, and the
+# kubectl_complete-wick completion script when the release archive has it.
+#
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/krypsis-io/wick/main/install.sh | sh
 #
@@ -91,6 +94,12 @@ main() {
     log "checksum verified"
 
     tar -xzf "${tmpdir}/${archive}" -C "$tmpdir" wick
+    # Archives before the kubectl plugin release do not have the script.
+    has_complete=false
+    if tar -tzf "${tmpdir}/${archive}" | grep -qx kubectl_complete-wick; then
+        tar -xzf "${tmpdir}/${archive}" -C "$tmpdir" kubectl_complete-wick
+        has_complete=true
+    fi
 
     install_dir=$(resolve_install_dir)
     mkdir -p "$install_dir" || fail "cannot create ${install_dir}"
@@ -98,6 +107,13 @@ main() {
 
     install -m 0755 "${tmpdir}/wick" "${install_dir}/wick"
     log "installed $("${install_dir}/wick" version) to ${install_dir}/wick"
+
+    ln -sf wick "${install_dir}/kubectl-wick"
+    log "installed the kubectl plugin: ${install_dir}/kubectl-wick"
+    if [ "$has_complete" = true ]; then
+        install -m 0755 "${tmpdir}/kubectl_complete-wick" "${install_dir}/kubectl_complete-wick"
+        log "installed kubectl completion: ${install_dir}/kubectl_complete-wick"
+    fi
 
     case ":${PATH}:" in
         *":${install_dir}:"*) ;;

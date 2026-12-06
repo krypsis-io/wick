@@ -1,0 +1,3 @@
+#!/bin/sh
+# kubectl runs this file to complete "kubectl wick ...". It must be on PATH.
+exec kubectl-wick __complete "$@"
