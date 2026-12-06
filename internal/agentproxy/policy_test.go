@@ -877,11 +877,11 @@ func TestPolicyInASession(t *testing.T) {
 // a symbolic link or a file that other users can write.
 func TestLoadPolicyRejectsUnsafeFiles(t *testing.T) {
 	dir := t.TempDir()
-	real := filepath.Join(dir, "real.yaml")
-	writeFile(t, real, "redact_ips: true\n")
+	target := filepath.Join(dir, "real.yaml")
+	writeFile(t, target, "redact_ips: true\n")
 
 	link := filepath.Join(dir, "link.yaml")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("cannot create a symbolic link: %v", err)
 	}
 	if p, err := loadPolicyFile(link); err == nil {
