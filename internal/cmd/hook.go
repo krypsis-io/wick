@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/krypsis-io/wick/format"
 	"github.com/krypsis-io/wick/internal/config"
@@ -33,11 +34,13 @@ var hookClaudeCodeCmd = &cobra.Command{
 	Long: `Claude Code runs this command as a PostToolUse hook. It reads the hook
 input on stdin, redacts the stdout and stderr of a Bash call and the text of
 an MCP result, and writes the redacted output for Claude Code to give the
-model. It uses the same detector and configuration as plain wick. It writes
-nothing when there is nothing to redact, and it ignores other tools.
+model. It uses the same detector as plain wick. The agent can write
+.wick.yaml, so the hook reads only patterns and blocklist from that file. It
+writes nothing when there is nothing to redact, and it ignores other tools.
 
-When the hook cannot redact the output, it replaces the text with
-` + redactionFailed + ` and writes the error to stderr. It always exits 0.
+When the hook cannot redact the output, or when redaction takes more than 20
+seconds, it replaces the text with ` + redactionFailed + ` and writes the
+error to stderr. It always exits 0.
 
 Print the settings for Claude Code with:
 
@@ -47,7 +50,8 @@ Print the settings for Claude Code with:
 	FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
 	RunE: func(c *cobra.Command, _ []string) error {
 		in, readErr := readHookInput(c.InOrStdin())
-		out, err := claudeCodeHook(in, readErr, newHookRedactor)
+		newRedactor := func() (func(string) string, error) { return newHookRedactor(c.ErrOrStderr()) }
+		out, err := claudeCodeHookWithin(hookDeadline, in, readErr, newRedactor)
 		if err != nil {
 			_, _ = fmt.Fprintf(c.ErrOrStderr(), "wick hook claude-code: %v\n", err)
 		}
@@ -124,10 +128,12 @@ func readHookInput(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-// newHookRedactor builds the redaction of plain wick from the configuration
-// files.
-func newHookRedactor() (func(string) string, error) {
-	cfg, err := config.Load()
+// newHookRedactor builds the redaction from the configuration files. The agent
+// can write the project file (.wick.yaml), so it is loaded as in proxy mode:
+// it can only add detection. The ipv4 and ipv6 rules stay on, as in plain
+// wick. Notices about ignored settings go to notice.
+func newHookRedactor(notice io.Writer) (func(string) string, error) {
+	cfg, err := config.LoadProxy(config.ProxyOptions{RedactIPs: true, Mode: "hook mode"}, notice)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -174,11 +180,42 @@ func hookToolKind(name string) hookTool {
 // example input that was cut off at the size limit.
 var toolNameField = regexp.MustCompile(`"tool_name"\s*:\s*"([^"\\]*)"`)
 
-// claudeCodeHook returns the hook output for the PostToolUse input in. The
-// output is empty when the tool is not covered or nothing was redacted. When
-// err is not nil and the tool is covered, the output replaces the tool text
-// with redactionFailed, so the original output is never passed on.
-func claudeCodeHook(in []byte, readErr error, newRedactor func() (func(string) string, error)) (out []byte, err error) {
+// hookDeadline is shorter than the 30 second timeout in the hook settings.
+// Claude Code discards the output of a hook that times out, so the model
+// would get the original output.
+const hookDeadline = 20 * time.Second
+
+// claudeCodeHookWithin runs claudeCodeHook. When it does not finish within
+// timeout, the output replaces the tool text with redactionFailed.
+func claudeCodeHookWithin(timeout time.Duration, in []byte, readErr error, newRedactor func() (func(string) string, error)) ([]byte, error) {
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := claudeCodeHook(in, readErr, newRedactor)
+		done <- result{out, err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.out, r.err
+	case <-timer.C:
+	}
+	err := fmt.Errorf("redaction did not finish within %s", timeout)
+	kind, resp, _ := parseHookInput(in, readErr)
+	if kind == hookOtherTool {
+		return nil, err
+	}
+	return hookOutput(failedResponse(kind, resp)), err
+}
+
+// parseHookInput returns the tool kind and the tool response of in. When in
+// cannot be parsed, it returns the error and the kind from the tool name that
+// it can find.
+func parseHookInput(in []byte, readErr error) (hookTool, json.RawMessage, error) {
 	var input struct {
 		ToolName     string          `json:"tool_name"`
 		ToolResponse json.RawMessage `json:"tool_response"`
@@ -190,43 +227,49 @@ func claudeCodeHook(in []byte, readErr error, newRedactor func() (func(string) s
 		}
 	}
 	if readErr != nil {
-		var kind hookTool
 		if m := toolNameField.FindSubmatch(in); m != nil {
-			kind = hookToolKind(string(m[1]))
+			return hookToolKind(string(m[1])), nil, readErr
 		}
-		if kind == hookOtherTool {
-			return nil, readErr
-		}
-		return hookOutput(failedResponse(kind, nil)), readErr
+		return hookOtherTool, nil, readErr
 	}
+	return hookToolKind(input.ToolName), input.ToolResponse, nil
+}
 
-	kind := hookToolKind(input.ToolName)
+// claudeCodeHook returns the hook output for the PostToolUse input in. The
+// output is empty when the tool is not covered or nothing was redacted. When
+// err is not nil and the tool is covered, the output replaces the tool text
+// with redactionFailed, so the original output is never passed on.
+func claudeCodeHook(in []byte, readErr error, newRedactor func() (func(string) string, error)) (out []byte, err error) {
+	kind, resp, err := parseHookInput(in, readErr)
 	if kind == hookOtherTool {
-		return nil, nil
+		return nil, err
+	}
+	if err != nil {
+		return hookOutput(failedResponse(kind, nil)), err
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
-			out = hookOutput(failedResponse(kind, input.ToolResponse))
+			out = hookOutput(failedResponse(kind, resp))
 			err = fmt.Errorf("redaction failed: %v", r)
 		}
 	}()
 
 	redact, err := newRedactor()
 	if err != nil {
-		return hookOutput(failedResponse(kind, input.ToolResponse)), err
+		return hookOutput(failedResponse(kind, resp)), err
 	}
 	var (
 		value   json.RawMessage
 		changed bool
 	)
 	if kind == hookBash {
-		value, changed, err = redactBashResponse(input.ToolResponse, redact)
+		value, changed, err = redactBashResponse(resp, redact)
 	} else {
-		value, changed, err = redactMCPResponse(input.ToolResponse, redact)
+		value, changed, err = redactMCPResponse(resp, redact)
 	}
 	if err != nil {
-		return hookOutput(failedResponse(kind, input.ToolResponse)), err
+		return hookOutput(failedResponse(kind, resp)), err
 	}
 	if !changed {
 		return nil, nil
@@ -285,16 +328,28 @@ func failedResponse(kind hookTool, resp json.RawMessage) json.RawMessage {
 		if json.Unmarshal(raw, &block) != nil || block == nil {
 			return failedString
 		}
-		if isTextBlock(block) {
+		switch blockType(block) {
+		case "text":
 			blocks[i] = mustJSON(map[string]json.RawMessage{"type": mustJSON("text"), "text": failedString})
+		case "resource":
+			var res map[string]json.RawMessage
+			if json.Unmarshal(block["resource"], &res) != nil || res == nil {
+				return failedString
+			}
+			if _, ok := res["text"]; ok {
+				res["text"] = failedString
+				block["resource"] = mustJSON(res)
+				blocks[i] = mustJSON(block)
+			}
 		}
 	}
 	return mustJSON(blocks)
 }
 
-func isTextBlock(b map[string]json.RawMessage) bool {
+func blockType(b map[string]json.RawMessage) string {
 	var typ string
-	return json.Unmarshal(b["type"], &typ) == nil && typ == "text"
+	_ = json.Unmarshal(b["type"], &typ)
+	return typ
 }
 
 // isJSONString reports whether v holds a JSON string. json.Unmarshal also
@@ -352,8 +407,8 @@ func redactBashResponse(resp json.RawMessage, redact func(string) string) (json.
 }
 
 // redactMCPResponse redacts an MCP tool response: a string, or an array of
-// content blocks in which the text blocks are redacted and the other blocks
-// are kept as they are.
+// content blocks. It redacts the text of text blocks and the resource.text of
+// embedded resource blocks, and keeps the other blocks as they are.
 func redactMCPResponse(resp json.RawMessage, redact func(string) string) (json.RawMessage, bool, error) {
 	if v, changed, ok := redactString(resp, redact); ok {
 		return v, changed, nil
@@ -371,17 +426,36 @@ func redactMCPResponse(resp json.RawMessage, redact func(string) string) (json.R
 		if err := json.Unmarshal(raw, &block); err != nil || block == nil {
 			return nil, false, fmt.Errorf("mcp tool_response block %d is not an object", i)
 		}
-		if !isTextBlock(block) {
-			continue
-		}
-		v, c, ok := redactString(block["text"], redact)
-		if !ok {
-			return nil, false, fmt.Errorf("mcp tool_response block %d has no text string", i)
-		}
-		if c {
-			block["text"] = v
-			blocks[i] = mustJSON(block)
-			changed = true
+		switch blockType(block) {
+		case "text":
+			v, c, ok := redactString(block["text"], redact)
+			if !ok {
+				return nil, false, fmt.Errorf("mcp tool_response block %d has no text string", i)
+			}
+			if c {
+				block["text"] = v
+				blocks[i] = mustJSON(block)
+				changed = true
+			}
+		case "resource":
+			var res map[string]json.RawMessage
+			if err := json.Unmarshal(block["resource"], &res); err != nil || res == nil {
+				return nil, false, fmt.Errorf("mcp tool_response block %d has no resource object", i)
+			}
+			raw, ok := res["text"]
+			if !ok {
+				continue
+			}
+			v, c, ok := redactString(raw, redact)
+			if !ok {
+				return nil, false, fmt.Errorf("mcp tool_response block %d resource text is not a string", i)
+			}
+			if c {
+				res["text"] = v
+				block["resource"] = mustJSON(res)
+				blocks[i] = mustJSON(block)
+				changed = true
+			}
 		}
 	}
 	return mustJSON(blocks), changed, nil

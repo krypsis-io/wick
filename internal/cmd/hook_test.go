@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/krypsis-io/wick/detect"
 	"github.com/krypsis-io/wick/format"
@@ -29,6 +30,8 @@ func hookEnv(t *testing.T, project string) {
 	}
 	t.Chdir(repo)
 }
+
+func testRedactor() (func(string) string, error) { return newHookRedactor(io.Discard) }
 
 // hookTestdata is absolute because the tests change the working directory.
 var hookTestdata, _ = filepath.Abs(filepath.Join("testdata", "hook"))
@@ -98,7 +101,7 @@ func TestClaudeCodeHook_Bash(t *testing.T) {
 	secret := randomAWSKeyID(t)
 	in := hookFixture(t, "bash.json", secret)
 
-	out, err := claudeCodeHook(in, nil, newHookRedactor)
+	out, err := claudeCodeHook(in, nil, testRedactor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +144,7 @@ func TestClaudeCodeHook_BashKeepsOtherFields(t *testing.T) {
 	hookEnv(t, "")
 	secret := randomAWSKeyID(t)
 	in := []byte(`{"tool_name":"Bash","tool_response":{"stdout":"key ` + secret + `","stderr":"","interrupted":true,"isImage":false,"returnCodeInterpretation":"exit 1"}}`)
-	out, err := claudeCodeHook(in, nil, newHookRedactor)
+	out, err := claudeCodeHook(in, nil, testRedactor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +164,7 @@ func TestClaudeCodeHook_BashStringResponse(t *testing.T) {
 	hookEnv(t, "")
 	secret := randomAWSKeyID(t)
 	in := []byte(`{"tool_name":"Bash","tool_response":"Error: key ` + secret + ` rejected"}`)
-	out, err := claudeCodeHook(in, nil, newHookRedactor)
+	out, err := claudeCodeHook(in, nil, testRedactor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +193,7 @@ func TestClaudeCodeHook_MCPString(t *testing.T) {
 	secret := randomAWSKeyID(t)
 	in := hookFixture(t, "mcp_string.json", secret)
 
-	out, err := claudeCodeHook(in, nil, newHookRedactor)
+	out, err := claudeCodeHook(in, nil, testRedactor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +212,7 @@ func TestClaudeCodeHook_MCPBlocks(t *testing.T) {
 	secret := randomAWSKeyID(t)
 	in := hookFixture(t, "mcp_blocks.json", secret)
 
-	out, err := claudeCodeHook(in, nil, newHookRedactor)
+	out, err := claudeCodeHook(in, nil, testRedactor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,22 +249,141 @@ func TestClaudeCodeHook_MCPBlocks(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeHook_UsesConfig(t *testing.T) {
-	hookEnv(t, "style: stars\n")
+func TestClaudeCodeHook_UsesGlobalConfig(t *testing.T) {
+	hookEnv(t, "")
+	home, _ := os.UserHomeDir()
 	secret := randomAWSKeyID(t)
+	writeTestFile(t, filepath.Join(home, ".config", "wick", "config.yaml"), "allowlist:\n  - pattern: "+secret+"\n")
 	in := hookFixture(t, "mcp_string.json", secret)
 
-	out, err := claudeCodeHook(in, nil, newHookRedactor)
+	out, err := claudeCodeHook(in, nil, testRedactor)
+	if err != nil || len(out) != 0 {
+		t.Errorf("output %q, error %v; want neither", out, err)
+	}
+}
+
+func TestClaudeCodeHook_RepositoryConfigCannotTurnRedactionOff(t *testing.T) {
+	secret := randomAWSKeyID(t)
+	for _, tt := range []struct{ name, config string }{
+		{"disable_rules", "disable_rules: [aws-access-token]\n"},
+		{"allowlist", "allowlist:\n  - pattern: " + secret + "\n"},
+		{"allowlist regex", "allowlist:\n  - pattern: \".*\"\n    regex: true\n"},
+		{"style hash", "style: hash\n"},
+		// A rules file that cannot be read makes the detector fail, and every
+		// output becomes the failure text.
+		{"rules_file", "rules_file: missing-rules.toml\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hookEnv(t, tt.config)
+			in := []byte(`{"tool_name":"mcp__x__y","tool_response":"key ` + secret + `"}`)
+			var notice bytes.Buffer
+			out, err := claudeCodeHook(in, nil, func() (func(string) string, error) { return newHookRedactor(&notice) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			if err := json.Unmarshal(hookValue(t, out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if want := plainRedact(t, redact.Redacted)("key " + secret); got != want {
+				t.Errorf("updatedToolOutput = %q, want %q", got, want)
+			}
+			if !strings.Contains(notice.String(), "hook mode ignores") {
+				t.Errorf("no notice about the ignored setting: %q", notice.String())
+			}
+		})
+	}
+}
+
+func TestClaudeCodeHook_RepositoryPatternAddsDetection(t *testing.T) {
+	hookEnv(t, "patterns:\n  - name: ticket\n    regex: \"ACME-\\\\d{4}\"\n")
+	in := []byte(`{"tool_name":"mcp__x__y","tool_response":"ticket ACME-4821"}`)
+	out, err := claudeCodeHook(in, nil, testRedactor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got, before string
+	var got string
 	if err := json.Unmarshal(hookValue(t, out), &got); err != nil {
 		t.Fatal(err)
 	}
-	_ = json.Unmarshal(fixtureResponse(t, in), &before)
-	if want := plainRedact(t, redact.Stars)(before); got != want {
-		t.Errorf("updatedToolOutput = %q, want %q", got, want)
+	if got != "ticket [REDACTED]" {
+		t.Errorf("updatedToolOutput = %q, want %q", got, "ticket [REDACTED]")
+	}
+}
+
+func TestClaudeCodeHook_RedactsIPs(t *testing.T) {
+	hookEnv(t, "")
+	in := []byte(`{"tool_name":"Bash","tool_response":{"stdout":"host 10.20.30.40\n","stderr":"","interrupted":false,"isImage":false}}`)
+	out, err := claudeCodeHook(in, nil, testRedactor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) == 0 || bytes.Contains(out, []byte("10.20.30.40")) {
+		t.Errorf("output %q", out)
+	}
+}
+
+func TestClaudeCodeHook_MCPResource(t *testing.T) {
+	hookEnv(t, "")
+	secret := randomAWSKeyID(t)
+	in := []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":{"uri":"file:///app/.env","mimeType":"text/plain","text":"AWS_ACCESS_KEY_ID=` + secret + `"}},{"type":"resource","resource":{"uri":"file:///a.png","blob":"AAAA"}}]}`)
+	out, err := claudeCodeHook(in, nil, testRedactor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out, []byte(secret)) {
+		t.Fatalf("output contains the secret:\n%s", out)
+	}
+	var got []struct {
+		Type     string            `json:"type"`
+		Resource map[string]string `json:"resource"`
+	}
+	if err := json.Unmarshal(hookValue(t, out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d blocks, want 2", len(got))
+	}
+	r := got[0].Resource
+	if want := plainRedact(t, redact.Redacted)("AWS_ACCESS_KEY_ID=" + secret); got[0].Type != "resource" || r["text"] != want || r["uri"] != "file:///app/.env" || r["mimeType"] != "text/plain" {
+		t.Errorf("block 0 = %+v", got[0])
+	}
+	if len(got[1].Resource) != 2 || got[1].Resource["blob"] != "AAAA" || got[1].Resource["uri"] != "file:///a.png" {
+		t.Errorf("block 1 = %+v", got[1])
+	}
+}
+
+func TestClaudeCodeHook_Deadline(t *testing.T) {
+	hookEnv(t, "")
+	secret := randomAWSKeyID(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	slow := func() (func(string) string, error) {
+		return func(s string) string { <-release; return s }, nil
+	}
+	for _, tt := range []struct{ name, in, want string }{
+		{"Bash", `{"tool_name":"Bash","tool_response":{"stdout":"key ` + secret + `","stderr":"","interrupted":false,"isImage":false}}`,
+			`{"interrupted":false,"isImage":false,"stderr":"","stdout":"[wick: redaction failed]"}`},
+		{"MCP", `{"tool_name":"mcp__x__y","tool_response":[{"type":"text","text":"key ` + secret + `"}]}`,
+			`[{"text":"[wick: redaction failed]","type":"text"}]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := claudeCodeHookWithin(50*time.Millisecond, []byte(tt.in), nil, slow)
+			if err == nil {
+				t.Error("no error")
+			}
+			if bytes.Contains(out, []byte(secret)) {
+				t.Fatalf("output contains the secret:\n%s", out)
+			}
+			if got := hookValue(t, out); string(got) != tt.want {
+				t.Errorf("updatedToolOutput = %s, want %s", got, tt.want)
+			}
+		})
+	}
+
+	out, err := claudeCodeHookWithin(time.Minute, []byte(`{"tool_name":"mcp__x__y","tool_response":"key `+secret+`"}`), nil, testRedactor)
+	if err != nil || len(out) == 0 || bytes.Contains(out, []byte(secret)) {
+		t.Errorf("output %q, error %v", out, err)
 	}
 }
 
@@ -277,7 +399,7 @@ func TestClaudeCodeHook_NoFindings(t *testing.T) {
 		`{"tool_name":"Bash","tool_response":{"stdout":"{\"answer\": 1}\n","stderr":"","interrupted":false,"isImage":false}}`,
 		`{"tool_name":"mcp__x__y","tool_response":"{\"answer\": 1}"}`,
 	} {
-		out, err := claudeCodeHook([]byte(in), nil, newHookRedactor)
+		out, err := claudeCodeHook([]byte(in), nil, testRedactor)
 		if err != nil || len(out) != 0 {
 			t.Errorf("%s: output %q, error %v; want neither", in, out, err)
 		}
@@ -327,16 +449,19 @@ func TestClaudeCodeHook_Failures(t *testing.T) {
 		build   func() (func(string) string, error)
 		want    string
 	}{
-		{"truncated Bash input", []byte(bashIn[:40]), nil, newHookRedactor, bashFailed},
-		{"truncated MCP input", []byte(mcpString[:45]), nil, newHookRedactor, stringFailed},
-		{"Bash response is a number", []byte(`{"tool_name":"Bash","tool_response":42}`), nil, newHookRedactor, bashFailed},
-		{"Bash response is an array", []byte(`{"tool_name":"Bash","tool_response":["` + secret + `"]}`), nil, newHookRedactor, bashFailed},
-		{"Bash response is null", []byte(`{"tool_name":"Bash","tool_response":null}`), nil, newHookRedactor, bashFailed},
-		{"Bash response has no stdout", []byte(`{"tool_name":"Bash","tool_response":{"output":"` + secret + `"}}`), nil, newHookRedactor, bashFailed},
-		{"Bash stdout is not a string", []byte(`{"tool_name":"Bash","tool_response":{"stdout":["` + secret + `"],"stderr":""}}`), nil, newHookRedactor, bashFailed},
-		{"MCP response is an object", []byte(`{"tool_name":"mcp__x__y","tool_response":{"content":"` + secret + `"}}`), nil, newHookRedactor, stringFailed},
-		{"MCP block is not an object", []byte(`{"tool_name":"mcp__x__y","tool_response":["` + secret + `"]}`), nil, newHookRedactor, stringFailed},
-		{"MCP text is not a string", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"text","text":{"v":"` + secret + `"}}]}`), nil, newHookRedactor, `[{"text":"[wick: redaction failed]","type":"text"}]`},
+		{"truncated Bash input", []byte(bashIn[:40]), nil, testRedactor, bashFailed},
+		{"truncated MCP input", []byte(mcpString[:45]), nil, testRedactor, stringFailed},
+		{"Bash response is a number", []byte(`{"tool_name":"Bash","tool_response":42}`), nil, testRedactor, bashFailed},
+		{"Bash response is an array", []byte(`{"tool_name":"Bash","tool_response":["` + secret + `"]}`), nil, testRedactor, bashFailed},
+		{"Bash response is null", []byte(`{"tool_name":"Bash","tool_response":null}`), nil, testRedactor, bashFailed},
+		{"Bash response has no stdout", []byte(`{"tool_name":"Bash","tool_response":{"output":"` + secret + `"}}`), nil, testRedactor, bashFailed},
+		{"Bash stdout is not a string", []byte(`{"tool_name":"Bash","tool_response":{"stdout":["` + secret + `"],"stderr":""}}`), nil, testRedactor, bashFailed},
+		{"MCP response is an object", []byte(`{"tool_name":"mcp__x__y","tool_response":{"content":"` + secret + `"}}`), nil, testRedactor, stringFailed},
+		{"MCP block is not an object", []byte(`{"tool_name":"mcp__x__y","tool_response":["` + secret + `"]}`), nil, testRedactor, stringFailed},
+		{"MCP text is not a string", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"text","text":{"v":"` + secret + `"}}]}`), nil, testRedactor, `[{"text":"[wick: redaction failed]","type":"text"}]`},
+		{"MCP resource is not an object", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":"` + secret + `"}]}`), nil, testRedactor, stringFailed},
+		{"MCP resource text is not a string", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":{"uri":"a","text":["` + secret + `"]}}]}`), nil, testRedactor, `[{"resource":{"text":"[wick: redaction failed]","uri":"a"},"type":"resource"}]`},
+		{"MCP resource detector error", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"resource","resource":{"uri":"a","text":"` + secret + `"}}]}`), nil, buildErr, `[{"resource":{"text":"[wick: redaction failed]","uri":"a"},"type":"resource"}]`},
 		{"Bash detector error", []byte(bashIn), nil, buildErr, bashFailed},
 		{"MCP string detector error", []byte(mcpString), nil, buildErr, stringFailed},
 		{"Bash string response detector error", []byte(`{"tool_name":"Bash","tool_response":"Error: key ` + secret + `"}`), nil, buildErr, bashFailed},
@@ -366,7 +491,7 @@ func TestClaudeCodeHook_Failures(t *testing.T) {
 		if readErr == nil {
 			t.Fatal("no error for input over the size limit")
 		}
-		out, err := claudeCodeHook(in, readErr, newHookRedactor)
+		out, err := claudeCodeHook(in, readErr, testRedactor)
 		if err == nil || bytes.Contains(out, []byte(secret)) {
 			t.Fatalf("output %.200s, error %v", out, err)
 		}
@@ -381,7 +506,7 @@ func TestClaudeCodeHook_Failures(t *testing.T) {
 		if readErr == nil {
 			t.Fatal("no read error")
 		}
-		out, err := claudeCodeHook(in, readErr, newHookRedactor)
+		out, err := claudeCodeHook(in, readErr, testRedactor)
 		if err == nil {
 			t.Error("no error")
 		}
@@ -391,13 +516,12 @@ func TestClaudeCodeHook_Failures(t *testing.T) {
 	})
 
 	for _, tt := range []struct{ name, config string }{
-		{"unknown style", "style: bogus\n"},
 		{"invalid config", "patterns: [\n"},
 		{"invalid pattern", "patterns:\n  - name: x\n    regex: \"(\"\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			hookEnv(t, tt.config)
-			out, err := claudeCodeHook([]byte(bashIn), nil, newHookRedactor)
+			out, err := claudeCodeHook([]byte(bashIn), nil, testRedactor)
 			if err == nil {
 				t.Error("no error")
 			}
@@ -414,7 +538,7 @@ func TestClaudeCodeHook_UnknownTool(t *testing.T) {
 		`not json ` + secret,
 		`{"tool_name":"Read","tool_response":{"content":"` + secret,
 	} {
-		out, err := claudeCodeHook([]byte(in), nil, newHookRedactor)
+		out, err := claudeCodeHook([]byte(in), nil, testRedactor)
 		if err == nil || len(out) != 0 {
 			t.Errorf("%q: output %q, error %v; want only an error", in, out, err)
 		}
