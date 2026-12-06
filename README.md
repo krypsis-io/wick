@@ -184,6 +184,28 @@ Other limits:
 - `kubectl explain` through the proxy needs OpenAPI v3 on the API server. The proxy asks for JSON only, so the fallback to OpenAPI v2 does not work.
 - The proxy allows reads only. Every write returns 403. `pods/exec`, `pods/attach`, `pods/portforward`, `*/proxy`, `serviceaccounts/token` and certificate signing requests also return 403.
 
+## Use with Claude Code
+
+`wick hook claude-code` runs as a Claude Code `PostToolUse` hook. It redacts the `stdout` and `stderr` of Bash calls and the text of MCP tool results before the model sees them. It uses the same detector and configuration as plain `wick`.
+
+Print the settings:
+
+```bash
+wick hook install
+```
+
+Add the printed settings to a Claude Code settings file, such as `~/.claude/settings.json`. `wick hook install` does not edit any file. The `wick` binary must be on the `PATH` of Claude Code.
+
+When nothing is redacted, the hook writes nothing and the model gets the original output. When the hook cannot redact the output, the model gets `[wick: redaction failed]` in place of the text, and the error goes to stderr. The hook always exits 0.
+
+Limits:
+
+- Other tools, such as Read and Grep, are not covered. The agent can write a secret to a file and read it with one of these tools.
+- MCP content blocks other than text, such as images and resources, are not changed.
+- The hook does not support `--tokenize`.
+- The raw output still exists in Claude Code. The transcript file and telemetry can hold it.
+- When `wick` is missing, or when the hook times out or the input has no tool name, Claude Code gives the model the original output.
+
 ## What wick detects
 
 | Category | Examples |
