@@ -221,6 +221,11 @@ func (b *logBody) process(line, terminator string, truncated bool) {
 			return
 		}
 	case logDroppedTail:
+		// A blank line inside the block does not end it.
+		if strings.TrimSpace(line) == "" {
+			b.emit(line, terminator, false)
+			return
+		}
 		if isBase64Line(line) {
 			b.emit(logPlaceholder, terminator, false)
 			return
@@ -258,7 +263,10 @@ func (b *logBody) endLine(line, terminator string) bool {
 // one text when its END line arrives.
 func (b *logBody) hold(line, terminator string, truncated bool) {
 	dashes := strings.Contains(line, "-----")
-	ends := dashes && keyEnd.MatchString(line)
+	// The first line has no END header after its BEGIN header. An END header
+	// before the BEGIN header belongs to earlier text and does not end the
+	// block.
+	ends := b.heldLines > 0 && dashes && keyEnd.MatchString(line)
 	// A second BEGIN line means that the first block has no END line. The
 	// redactor could take the second header as the end of the first block
 	// and pass the second key body.

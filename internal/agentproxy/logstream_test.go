@@ -413,6 +413,80 @@ func TestLogStreamSecondBeginLine(t *testing.T) {
 	}
 }
 
+// randomLongKeyLines returns n lines of 70 random base64 characters, the line
+// length of an OpenSSH private key. The 64-character rule does not match them.
+func randomLongKeyLines(t *testing.T, n int) []string {
+	t.Helper()
+	lines := make([]string, n)
+	for i := range lines {
+		b := make([]byte, 54)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		lines[i] = base64.StdEncoding.EncodeToString(b)[:70]
+	}
+	return lines
+}
+
+// An END header before the BEGIN header on the same line must not end the
+// hold that the BEGIN header starts.
+func TestLogStreamEndHeaderBeforeBeginHeader(t *testing.T) {
+	const begin, end = "-----BEGIN OPENSSH PRIVATE KEY-----", "-----END OPENSSH PRIVATE KEY-----"
+	identity := func(s string) string { return s }
+	redactors := []struct {
+		name   string
+		redact func(string) string
+	}{{"detector", testRedact}, {"identity", identity}}
+
+	for _, r := range redactors {
+		t.Run("two blocks with no newline between them/"+r.name, func(t *testing.T) {
+			first, second := randomLongKeyLines(t, 6), randomLongKeyLines(t, 6)
+			input := "starting\n" + begin + "\n" + strings.Join(first, "\n") + "\n" + end + begin + "\n" +
+				strings.Join(second, "\n") + "\n" + end + "\nready\n"
+			out := redactLog(t, strings.NewReader(input), r.redact)
+			wantNoLine(t, out, append(first, second...))
+			if strings.Contains(out, "BEGIN OPENSSH PRIVATE KEY") {
+				t.Errorf("the output has a key header: %q", out)
+			}
+			if !strings.HasPrefix(out, "starting\n") || !strings.HasSuffix(out, "\nready\n") {
+				t.Errorf("the lines around the key blocks changed: %q", out)
+			}
+		})
+		t.Run("END header text before the BEGIN header/"+r.name, func(t *testing.T) {
+			body := randomLongKeyLines(t, 6)
+			input := "starting\ndone " + end + " next " + begin + "\n" + strings.Join(body, "\n") + "\n" + end + "\nready\n"
+			out := redactLog(t, strings.NewReader(input), r.redact)
+			wantNoLine(t, out, body)
+			if strings.Contains(out, "BEGIN OPENSSH PRIVATE KEY") {
+				t.Errorf("the output has a key header: %q", out)
+			}
+			if !strings.HasPrefix(out, "starting\n") || !strings.HasSuffix(out, "\nready\n") {
+				t.Errorf("the lines around the key block changed: %q", out)
+			}
+		})
+	}
+}
+
+// A blank line in the rest of a block that reached a limit must not end the
+// redaction of that block.
+func TestLogStreamBlankLineAfterLimit(t *testing.T) {
+	const begin, end = "-----BEGIN OPENSSH PRIVATE KEY-----", "-----END OPENSSH PRIVATE KEY-----"
+	body := randomLongKeyLines(t, 260)
+	lines := append(append(append([]string{}, body[:220]...), "", " "), body[220:]...)
+	input := "starting\n" + begin + "\n" + strings.Join(lines, "\n") + "\n" + end + "\nready\n"
+	out := redactLog(t, strings.NewReader(input), testRedact)
+	wantNoLine(t, out, body)
+	if strings.Count(out, incompleteKeyMarker+"\n") != 1 {
+		t.Errorf("the output does not have one marker: %.200q", out)
+	}
+	if strings.Contains(out, "PRIVATE KEY") {
+		t.Errorf("the output has a key header: %.200q", out)
+	}
+	if !strings.HasPrefix(out, "starting\n") || !strings.HasSuffix(out, "\nready\n") {
+		t.Errorf("the lines around the key block changed: %.200q", out)
+	}
+}
+
 func TestLogStreamKeyBlockStreamEnd(t *testing.T) {
 	block, keyLines := testKey(t)
 	partial := block[:strings.Index(block, keyLines[5])+30]
