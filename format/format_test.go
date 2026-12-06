@@ -246,3 +246,20 @@ func TestProcess_LogLinesThatParseAsYAML(t *testing.T) {
 		t.Errorf("log text was rewritten:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// A wider match that only partly overlaps a narrower one must not unmask the
+// part of the narrower match that it does not cover.
+func TestProcessJSON_PartialOverlapKeepsUnion(t *testing.T) {
+	d := newDetector(t)
+	if err := d.SetCustomPatterns([]detect.CustomPattern{
+		{Name: "global", Regex: `SECRET-[A-Z]{8}`},
+		{Name: "project", Regex: `x{20}SECRET-[A-Z]{7}`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input := `{"note":"xxxxxxxxxxxxxxxxxxxxSECRET-ABCDEFGH"}`
+	output, _ := ProcessJSON(input, d, redact.Redacted)
+	if output != `{"note":"[REDACTED]"}` && output != "{\n  \"note\": \"[REDACTED]\"\n}" {
+		t.Errorf("output = %q, want the whole value redacted", output)
+	}
+}

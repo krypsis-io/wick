@@ -85,7 +85,8 @@ func redactPairValue(name, val string, d *detect.Detector, replacer redact.Repla
 // redactInContext detects against each context wrapped around the first line
 // of val, keeping only matches that fall entirely within the value, remapped
 // to value-relative offsets. Where findings from different contexts overlap,
-// the widest wins so a value is counted once and never partially redacted.
+// they merge into one finding so a value is counted once and never partially
+// redacted.
 // Later lines are detected without context.
 func redactInContext(contexts []detectContext, val string, d *detect.Detector, replacer redact.Replacer, findings *[]detect.Finding) (string, bool) {
 	val, changed := redactMultilineInto(val, d, replacer, findings)
@@ -100,7 +101,7 @@ func redactInContext(contexts []detectContext, val string, d *detect.Detector, r
 					}
 					f.Start -= len(c.prefix)
 					f.End -= len(c.prefix)
-					found = mergeWidest(found, f)
+					found = mergeWidest(found, f, line)
 				}
 			}
 		} else {
@@ -121,18 +122,34 @@ func redactInContext(contexts []detectContext, val string, d *detect.Detector, r
 	return val, false
 }
 
-// mergeWidest adds f to kept unless an overlapping finding already covers at
-// least as much; a wider f replaces the narrower findings it overlaps.
-func mergeWidest(kept []detect.Finding, f detect.Finding) []detect.Finding {
+// mergeWidest adds f to kept. Where f overlaps a kept finding, one finding
+// covers both: the wider one when it contains the other, otherwise the union
+// of the two spans, so no part of either match stays unredacted.
+func mergeWidest(kept []detect.Finding, f detect.Finding, line string) []detect.Finding {
 	out := make([]detect.Finding, 0, len(kept)+1)
+	grown := false
 	for _, k := range kept {
-		if f.Start < k.End && k.Start < f.End {
-			if k.End-k.Start >= f.End-f.Start {
-				return kept
-			}
+		if f.Start >= k.End || k.Start >= f.End {
+			out = append(out, k)
 			continue
 		}
-		out = append(out, k)
+		if k.Start <= f.Start && f.End <= k.End {
+			return kept
+		}
+		if f.Start <= k.Start && k.End <= f.End {
+			continue
+		}
+		u := f
+		if k.End-k.Start > f.End-f.Start {
+			u = k
+		}
+		u.Start, u.End = min(f.Start, k.Start), max(f.End, k.End)
+		u.Value = line[u.Start:u.End]
+		f, grown = u, true
+	}
+	if grown {
+		// The union can now reach a finding that was checked before it grew.
+		return mergeWidest(out, f, line)
 	}
 	return append(out, f)
 }
