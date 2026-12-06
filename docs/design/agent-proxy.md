@@ -124,14 +124,19 @@ A repository `.wick.yaml` can only make output stricter:
 
 Structural rules run first. The detector then runs on all remaining strings, through `format.ProcessJSON` with one detector for each session.
 
-- The proxy decodes JSON strictly. A body that does not decode returns 502. An unknown body never passes through as plain text.
-- `/healthz` is the only plain-text exception. Its body passes through only when it is at most 256 bytes. A larger body returns 502.
+- The proxy decodes JSON strictly. A body that does not decode returns 502. An unknown body never passes through as plain text. The agent receives a new encoding of the decoded value, never the upstream bytes.
+- A response whose `Content-Type` is not `application/json` returns 502, except on the paths below. The response stage does not rely on the `Accept` header that the request stage sends. A response with a `Content-Encoding` returns 502.
+- `/healthz` is the only plain-text exception. Its body goes through the detector as text, and only when it is at most 256 bytes. A larger body returns 502.
 - `/openapi/*` bodies decode as JSON whatever the content type says. A body that does not decode returns 502.
 - List items from the API do not carry `kind`. The proxy reads the kind from the List's own `kind`, then from the URL path. A response from a `/secrets` path is always a Secret.
 - Identity fields skip the detector: `metadata.name`, `namespace`, `uid`, `resourceVersion`, `generation`, `continue`, the identity fields of `ownerReferences`, `kind`, `apiVersion`, and the Table cell in the `name` column. Without this rule, the detector changed a `resourceVersion` that looked like a phone number and a node name that contained an IP address. That breaks watch resume and follow-up reads. A secret in an object name reaches the agent, and the docs say so.
-- Secret `data` values become the base64 form of the placeholder, so typed clients can still decode them.
-- The proxy scans `/openapi/*` JSON bodies, because a CRD schema can hold a credential in an example or default.
-- Response headers go through an allowlist.
+- A Table cell in the `name` column skips the detector only when it equals the name of the row object. A custom resource can define a column with that name for any field.
+- Secret `data` values become the base64 form of the placeholder, so typed clients can still decode them. Every value under `data` and `stringData` of a Secret is replaced, whatever the detector or the allowlist says about it. The same applies to the copy in the last-applied annotation of a Secret.
+- Object keys go through the detector too. The managed fields of a pod hold its IP addresses in keys such as `k:{"ip":"10.0.0.1"}`.
+- The proxy scans `/openapi/*` JSON bodies, because a CRD schema can hold a credential in an example or default. In the `/openapi/v3` index, the links with their content hashes skip the detector.
+- `kubectl explain` through the proxy needs OpenAPI v3. The proxy asks the API server for JSON only, so the fallback of `kubectl explain` to the protobuf form of OpenAPI v2 does not work.
+- A watch is redacted one event at a time. An event that does not decode, or that is over a limit, ends the stream with one `ERROR` event from the proxy.
+- Response headers go through an allowlist. `Warning` is not on it, because an admission webhook writes free text into it. `Location` is not on it, and a redirect returns 502.
 
 ### Pod logs
 
@@ -156,9 +161,13 @@ Structural rules run first. The detector then runs on all remaining strings, thr
 | Watch event | 8 MiB |
 | Regular requests in flight | 32 |
 | Watches and log follows in flight | 64, separate from regular requests |
-| Total in-flight response bytes | Set from the 10k-item fixture |
+| Total in-flight response bytes | 128 MiB of upstream body |
 
-Over a request limit, the proxy returns 429. Watches and log follows hold a slot for their whole life, so a separate cap keeps short reads working. The values are estimates. Running out of memory ends the session, which fails closed.
+Over a request limit, the proxy returns 429. A body over the body limit returns 502. Watches and log follows hold a slot for their whole life, so a separate cap keeps short reads working. The values are estimates. Running out of memory ends the session, which fails closed.
+
+The request limits count responses in progress, from the moment the upstream headers arrive until the agent has the body.
+
+The in-flight limit comes from a benchmark with a list of 10k items (5000 pods and 5000 Secrets, 29 MiB). The proxy redacts list items one at a time, and its peak heap was about 9 times the body size. With 128 MiB of bodies in flight, the response stage uses about 1.2 GiB.
 
 ## Commands
 
