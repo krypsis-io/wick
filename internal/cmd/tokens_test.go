@@ -28,8 +28,17 @@ func TestMain(m *testing.M) {
 	case os.Getenv(helperAgentEnv) != "":
 		os.Exit(agentHelper(os.Getenv(helperAgentEnv)))
 	case os.Getenv(helperPluginEnv) == "hang":
-		// A plugin that waits for a login that never comes.
-		time.Sleep(5 * time.Second)
+		// A plugin that waits for a login that never comes. The test ends it
+		// with a release file: on Windows a running process keeps its files
+		// in use, so the test cannot remove its temporary directory.
+		release := os.Getenv(helperPluginReleaseEnv)
+		for range 100 {
+			if _, err := os.Stat(release); err == nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		_ = os.WriteFile(release+".done", nil, 0o600)
 		os.Exit(1)
 	}
 	os.Exit(m.Run())

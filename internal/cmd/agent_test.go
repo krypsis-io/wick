@@ -36,7 +36,8 @@ const (
 	// helperAgentEnv makes the test binary run as an agent.
 	helperAgentEnv = "WICK_TEST_RUN_AS_AGENT"
 	// helperPluginEnv makes the test binary run as a kubeconfig exec plugin.
-	helperPluginEnv = "WICK_TEST_RUN_AS_PLUGIN"
+	helperPluginEnv        = "WICK_TEST_RUN_AS_PLUGIN"
+	helperPluginReleaseEnv = "WICK_TEST_PLUGIN_RELEASE"
 
 	testContext   = "test-context"
 	testNamespace = "payments"
@@ -625,10 +626,30 @@ func hangingPluginKubeconfig(t *testing.T, kubeconfig string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	release := filepath.Join(t.TempDir(), "release")
+	// Cleanups run in reverse order, so this runs before the temporary
+	// directories are removed. It ends the plugin and waits until its files
+	// are free.
+	t.Cleanup(func() {
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Error(err)
+		}
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if _, err := os.Stat(release + ".done"); err == nil {
+				// The plugin writes the marker just before it exits.
+				time.Sleep(500 * time.Millisecond)
+				return
+			}
+		}
+		t.Error("the hanging plugin did not exit after its release")
+	})
 	cfg.AuthInfos["test-user"] = &clientcmdapi.AuthInfo{Exec: &clientcmdapi.ExecConfig{
-		APIVersion:      "client.authentication.k8s.io/v1",
-		Command:         self,
-		Env:             []clientcmdapi.ExecEnvVar{{Name: helperPluginEnv, Value: "hang"}},
+		APIVersion: "client.authentication.k8s.io/v1",
+		Command:    self,
+		Env: []clientcmdapi.ExecEnvVar{
+			{Name: helperPluginEnv, Value: "hang"},
+			{Name: helperPluginReleaseEnv, Value: release},
+		},
 		InteractiveMode: clientcmdapi.NeverExecInteractiveMode,
 	}}
 	if err := clientcmd.WriteToFile(*cfg, kubeconfig); err != nil {
