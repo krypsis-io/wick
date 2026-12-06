@@ -167,11 +167,15 @@ func isWatch(q url.Values) bool {
 // cleanHeaders removes the headers that carry the agent's identity claims, so
 // that only the identity from the user's kubeconfig reaches the API server. It
 // also removes Accept-Encoding, so that the upstream transport decodes
-// compressed bodies before the response stage reads them.
+// compressed bodies before the response stage reads them, and Range and
+// If-Range, because the response stage rewrites every body and rejects a
+// partial response.
 func cleanHeaders(h http.Header) {
 	for name := range h {
 		lower := strings.ToLower(name)
-		if lower == "authorization" || lower == "accept-encoding" || strings.HasPrefix(lower, "impersonate-") {
+		switch {
+		case lower == "authorization", lower == "accept-encoding", lower == "range", lower == "if-range",
+			strings.HasPrefix(lower, "impersonate-"):
 			delete(h, name)
 		}
 	}
