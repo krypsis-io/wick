@@ -1,0 +1,32 @@
+name: E2E
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - format/**
+      - detect/**
+      - internal/agentproxy/**
+      - test/e2e/**
+      - .github/workflows/e2e.yml
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The runner image has kind, kubectl and Docker. The test creates the cluster and deletes it.
+      - name: Run the end-to-end test
+        run: go test -tags e2e -count=1 -timeout 12m -v ./test/e2e
+      - name: Delete kind clusters
+        if: always()
+        run: kind delete clusters --all
