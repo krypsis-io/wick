@@ -137,7 +137,7 @@ wick proxy --context staging
 | `--kubeconfig`, `--context`, `--cluster`, `--user` | Select the kubeconfig, context, cluster and user, as in `kubectl`. |
 | `--audit <file>` | Appends one JSON line for each request to the file. The lines contain no values. |
 | `--tokenize` | Replaces each value with a stable token, such as `[EMAIL-1]`, instead of `[REDACTED]`. The token map stays in memory. |
-| `--save-tokens <file>` | With `--tokenize`, saves the token map to an encrypted file when the session ends. The key comes from the system keychain. |
+| `--save-tokens <file>` | With `--tokenize`, saves the token map to an encrypted file when the session ends. The key comes from `WICK_KEY` or the system keychain, as for `wick --tokenize`. |
 | `--explain` | `wick proxy` only. Prints the agent policy and exits. |
 
 The agent policy is in `~/.config/wick/agent-policy.yaml`. The proxy does not read a policy file from the working directory. Without the file, the proxy uses the built-in policy. Run `wick proxy --explain` to see the policy that applies.
@@ -146,7 +146,7 @@ The agent policy is in `~/.config/wick/agent-policy.yaml`. The proxy does not re
 
 ### kubectl plugin
 
-Homebrew and the install script also install `kubectl-wick`, so `kubectl wick run` and `kubectl wick proxy` work. To install with [krew](https://krew.sigs.k8s.io/):
+Homebrew and the install script also install `kubectl-wick`, so `kubectl wick run` and `kubectl wick proxy` work. The [krew](https://krew.sigs.k8s.io/) index is not published yet. When it is, install with:
 
 ```bash
 kubectl krew index add krypsis https://github.com/krypsis-io/krew-index
@@ -160,6 +160,8 @@ kubectl wick run --context staging -- claude
 ```
 
 For tab completion, kubectl 1.26 and later runs `kubectl_complete-wick` from your `PATH`. Homebrew and the install script install it. krew does not install it. With krew, copy `kubectl_complete-wick` from the release archive to a directory on your `PATH`.
+
+To remove an install from the install script, delete `wick`, `kubectl-wick` and `kubectl_complete-wick` from the install directory. `brew uninstall wick` removes all three.
 
 ### Limits
 

@@ -62,6 +62,9 @@ brews:
 
 krews:
   - name: wick
+    # The krypsis-io/krew-index repository and the token scope for it do not
+    # exist yet. Remove skip_upload after both are in place.
+    skip_upload: true
     ids:
       - default
     repository:
@@ -75,7 +78,8 @@ krews:
       server and runs an AI agent through it. The proxy redacts Secret data,
       environment values, logs and other responses before the agent sees them.
       The proxy is a guardrail, not a security boundary. The agent runs as your
-      user and can still use your real kubeconfig.
+      user and can still use your real kubeconfig. wick run and wick proxy do
+      not run on Windows.
     caveats: |
       Put the flags of kubectl wick after "wick", for example:
         kubectl wick run --context staging -- claude
