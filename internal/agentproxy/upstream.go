@@ -109,6 +109,8 @@ type responseError struct{ err error }
 func (e *responseError) Error() string { return e.err.Error() }
 func (e *responseError) Unwrap() error { return e.err }
 
+const loginFailedMessage = "wick: upstream login failed: the kubeconfig credentials could not be obtained"
+
 type networkMark struct{ next http.RoundTripper }
 
 func (m *networkMark) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -123,8 +125,9 @@ func (m *networkMark) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // upstreamErrorStatus maps a failed upstream request to the status and
-// message that the proxy returns. The message never holds exec plugin output:
-// client-go does not put it in the error, and the proxy adds nothing to it.
+// message that the proxy returns. The login failure message is fixed text,
+// because the client-go error can quote the standard output of an exec plugin
+// that exits with 0 and prints a credential that does not decode.
 func upstreamErrorStatus(r *http.Request, err error, redact func(string) string) (code int, reason, message string) {
 	var unreachable *unreachableError
 	var response *responseError
@@ -136,7 +139,7 @@ func upstreamErrorStatus(r *http.Request, err error, redact func(string) string)
 		return http.StatusBadGateway, "", "wick: the upstream response was not accepted: " + redact(err.Error())
 	case f != nil && !f.reachedNetwork.Load():
 		// The request stopped in a credential wrapper, before the network.
-		return http.StatusUnauthorized, "Unauthorized", "wick: upstream login failed: " + redact(err.Error())
+		return http.StatusUnauthorized, "Unauthorized", loginFailedMessage
 	default:
 		return http.StatusBadGateway, "", "wick: the upstream request failed: " + redact(err.Error())
 	}

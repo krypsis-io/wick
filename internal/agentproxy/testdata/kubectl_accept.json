@@ -96,5 +96,26 @@
     "path": "/version",
     "accept": "application/json, */*",
     "want": "application/json"
+  },
+  {
+    "command": "kubectl get pods -w",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods?resourceVersion=10&watch=true",
+    "accept": "application/json;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json",
+    "want": "application/json;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json"
+  },
+  {
+    "command": "kubectl api-resources",
+    "method": "GET",
+    "path": "/api",
+    "accept": "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json",
+    "want": "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json"
+  },
+  {
+    "command": "kubectl api-resources",
+    "method": "GET",
+    "path": "/apis",
+    "accept": "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json",
+    "want": "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json"
   }
 ]

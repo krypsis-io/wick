@@ -38,6 +38,14 @@ func TestMain(m *testing.M) {
 	case "token":
 		fmt.Printf(`{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":%q}}`, value)
 		os.Exit(0)
+	case "bad-credential":
+		// Exit 0 with a credential that client-go cannot decode. client-go
+		// quotes these fields in its error.
+		fmt.Printf(`{"apiVersion":"client.authentication.k8s.io/v1","kind":%q,"status":{"token":"x","expirationTimestamp":%q}}`, "Kind"+value, "time"+value)
+		os.Exit(0)
+	case "bad-time":
+		fmt.Printf(`{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"x","expirationTimestamp":%q}}`, "time"+value)
+		os.Exit(0)
 	case "fail":
 		fmt.Println("plugin stdout " + value)
 		fmt.Fprintln(os.Stderr, "plugin stderr "+value)
@@ -587,5 +595,32 @@ func TestExecPluginFails(t *testing.T) {
 	}
 	if n := rec.count(); n != 0 {
 		t.Errorf("the upstream received %d requests, want 0", n)
+	}
+}
+
+// A plugin that exits with 0 and prints a credential that does not decode
+// makes client-go quote parts of the plugin output in its error. The test
+// uses a redact function that changes nothing, so it passes only when the
+// proxy keeps that error text out of the response.
+func TestExecPluginOutputNotInResponse(t *testing.T) {
+	for _, mode := range []string{"bad-credential", "bad-time"} {
+		t.Run(mode, func(t *testing.T) {
+			rec := &recorder{token: randomToken(t)}
+			value := randomToken(t)
+			s := startSession(t, Config{
+				Upstream: startUpstream(t, rec, execUser(mode, value)),
+				Redact:   func(text string) string { return text },
+			})
+
+			got := do(t, s, "GET", "/api/v1/pods")
+			st := wantStatus(t, got, http.StatusUnauthorized)
+			wantAbsent(t, got, value)
+			if st.Message != loginFailedMessage || st.Reason != "Unauthorized" {
+				t.Errorf("status = %+v", st)
+			}
+			if n := rec.count(); n != 0 {
+				t.Errorf("the upstream received %d requests, want 0", n)
+			}
+		})
 	}
 }

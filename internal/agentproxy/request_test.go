@@ -45,6 +45,8 @@ func TestParseRequest(t *testing.T) {
 		{"GET", "/api/v1/namespaces/payments/pods/web?watch=true", Request{Verb: "get", IsResource: true, Version: "v1", Namespace: "payments", Resource: "pods", Name: "web"}},
 		{"GET", "/api/v1/watch/pods", Request{Verb: "watch", IsResource: true, Version: "v1", Resource: "pods"}},
 		{"GET", "/api/v1/watch/namespaces/payments/secrets/db", Request{Verb: "watch", IsResource: true, Version: "v1", Namespace: "payments", Resource: "secrets", Name: "db"}},
+		{"POST", "/api/v1/watch/pods", Request{Verb: "watch", IsResource: true, Version: "v1", Resource: "pods"}},
+		{"DELETE", "/api/v1/watch/namespaces/payments/pods", Request{Verb: "watch", IsResource: true, Version: "v1", Namespace: "payments", Resource: "pods"}},
 		{"GET", "/apis/apps/v1/watch/namespaces/payments/deployments", Request{Verb: "watch", IsResource: true, Group: "apps", Version: "v1", Namespace: "payments", Resource: "deployments"}},
 
 		{"POST", "/api/v1/namespaces/payments/secrets", Request{Verb: "create", IsResource: true, Version: "v1", Namespace: "payments", Resource: "secrets"}},

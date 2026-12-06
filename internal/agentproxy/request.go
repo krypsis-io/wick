@@ -110,9 +110,8 @@ func ParseRequest(method string, u *url.URL) (*Request, error) {
 
 	switch {
 	case legacyWatch:
-		if verb == "get" {
-			req.Verb = "watch"
-		}
+		// The API server gives this form the watch verb for every method.
+		req.Verb = "watch"
 	case req.Name == "" && verb == "get":
 		req.Verb = "list"
 		if isWatch(u.Query()) {
