@@ -224,10 +224,17 @@ func setPath(root any, path []any, value any) bool {
 	return len(path) > 0
 }
 
-var (
-	identityMetadata = []string{"name", "namespace", "uid", "resourceVersion", "generation", "continue"}
-	identityOwnerRef = []string{"apiVersion", "kind", "name", "uid"}
-)
+var identityMetadata = []string{"name", "namespace", "uid", "resourceVersion", "generation", "continue"}
+
+// The API server checks only that the fields of an owner reference are not
+// empty, so a user who can write an object can put any text there. A field
+// skips the detector only when it has the shape of the identity it names.
+var identityOwnerRef = map[string]*regexp.Regexp{
+	"apiVersion": regexp.MustCompile(`^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?v[0-9]+((alpha|beta)[0-9]+)?$`),
+	"kind":       regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`),
+	"name":       regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`),
+	"uid":        regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`),
+}
 
 // object applies the rules for one API object at path. secret is true when
 // the URL path or the list kind already says that the object is a Secret.
@@ -258,8 +265,10 @@ func (p *protector) object(v any, path []any, secret bool) {
 	refs, _ := md["ownerReferences"].([]any)
 	for i, ref := range refs {
 		if m, ok := ref.(map[string]any); ok {
-			for _, key := range identityOwnerRef {
-				p.keep(m, key, join(mdPath, "ownerReferences", i))
+			for key, shape := range identityOwnerRef {
+				if s, _ := m[key].(string); shape.MatchString(s) {
+					p.keep(m, key, join(mdPath, "ownerReferences", i))
+				}
 			}
 		}
 	}

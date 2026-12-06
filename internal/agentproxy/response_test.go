@@ -459,7 +459,7 @@ func identityObject(key string) map[string]any {
 			"uid":             phoneShaped,
 			"resourceVersion": phoneShaped,
 			"generation":      json.Number(phoneShaped),
-			"ownerReferences": []any{map[string]any{"apiVersion": "v1", "kind": "Node", "name": ipShaped, "uid": key}},
+			"ownerReferences": []any{map[string]any{"apiVersion": "v1", "kind": "Node", "name": ipShaped, "uid": "3f2b8c1e-7a4d-4e9b-9c2a-5d6e7f8a9b0c"}},
 			"annotations":     copies,
 		},
 		"spec": map[string]any{"note": "rv " + phoneShaped + " key " + key + " ip " + ipShaped},
@@ -489,6 +489,27 @@ func checkIdentityObject(t *testing.T, obj any, key string, redactIPs bool) {
 	note, _ := at(t, obj, "spec", "note").(string)
 	if strings.Contains(note, phoneShaped) || strings.Contains(note, key) || strings.Contains(note, ipShaped) == redactIPs {
 		t.Errorf("spec.note = %q", note)
+	}
+}
+
+// Owner reference fields skip the detector only when they have the shape of
+// the identity they name. The API server accepts any text there.
+func TestOwnerReferenceFreeTextRedacted(t *testing.T) {
+	key := randomAWSKeyID(t)
+	body := toJSON(t, map[string]any{
+		"kind": "ConfigMap", "apiVersion": "v1",
+		"metadata": map[string]any{
+			"name": "c",
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "x/v1", "kind": "Kind " + key, "name": "name " + key, "uid": key,
+			}},
+		},
+	})
+	got := do(t, responderSession(t, testResponder(t, false, nil), serveJSON(body)), "GET", "/api/v1/namespaces/n/configmaps/c")
+	wantOK(t, got)
+	wantAbsent(t, got, key)
+	if !strings.Contains(got.body, `"apiVersion":"x/v1"`) {
+		t.Errorf("the identity-shaped apiVersion changed: %s", got.body)
 	}
 }
 
