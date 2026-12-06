@@ -93,46 +93,97 @@ func loadPolicyFile(path string) (*Policy, error) {
 	return p, nil
 }
 
-type policyFile struct {
-	Namespaces struct {
-		Allow []string `yaml:"allow"`
-		Deny  []string `yaml:"deny"`
-	} `yaml:"namespaces"`
-	RedactIPs bool `yaml:"redact_ips"`
-}
-
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
+// parsePolicy reads the YAML nodes directly. A decode into a struct cannot
+// tell a key with no value from a key that is not in the file, and a key
+// with no value must not turn a limit off without notice: a list where every
+// entry is a comment has no value.
 func parsePolicy(data []byte) (*Policy, error) {
-	var file policyFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	// A misspelled key must not turn a limit off without notice.
-	dec.KnownFields(true)
-	if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return &Policy{}, nil
+		}
 		return nil, err
 	}
 	var extra yaml.Node
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, errors.New("the file has more than one YAML document")
 	}
-	// yaml.v3 gives an empty list a non-nil slice. An allow list with no
-	// names could mean all namespaces or none, so it is an error.
-	if file.Namespaces.Allow != nil && len(file.Namespaces.Allow) == 0 {
-		return nil, errors.New("namespaces.allow is an empty list; remove the key to allow all namespaces")
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
+		return nil, errors.New("the file is not a YAML document")
 	}
-	for key, names := range map[string][]string{"allow": file.Namespaces.Allow, "deny": file.Namespaces.Deny} {
-		for _, name := range names {
-			if !dnsLabel.MatchString(name) {
-				return nil, fmt.Errorf("namespaces.%s: %q is not a namespace name", key, name)
+
+	p := &Policy{}
+	err := eachKey(doc.Content[0], "the file", func(key string, value *yaml.Node) error {
+		switch key {
+		case "namespaces":
+			return eachKey(value, "namespaces", func(key string, value *yaml.Node) error {
+				var err error
+				switch key {
+				case "allow":
+					p.allow, err = namespaceList(value, "namespaces.allow")
+				case "deny":
+					p.deny, err = namespaceList(value, "namespaces.deny")
+				default:
+					err = fmt.Errorf("namespaces.%s is not a policy key", key)
+				}
+				return err
+			})
+		case "redact_ips":
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!bool" {
+				return errors.New("redact_ips is not true or false")
 			}
+			return value.Decode(&p.RedactIPs)
 		}
-	}
-	p := &Policy{
-		RedactIPs: file.RedactIPs,
-		allow:     slices.Compact(slices.Sorted(slices.Values(file.Namespaces.Allow))),
-		deny:      slices.Compact(slices.Sorted(slices.Values(file.Namespaces.Deny))),
+		return fmt.Errorf("%s is not a policy key", key)
+	})
+	if err != nil {
+		return nil, err
 	}
 	return p, nil
+}
+
+// eachKey calls fn for each key of a mapping that has one key or more. It
+// returns an error for a duplicate key and for a key that is not plain text.
+func eachKey(node *yaml.Node, what string, fn func(key string, value *yaml.Node) error) error {
+	if node.Kind != yaml.MappingNode || len(node.Content) == 0 {
+		return fmt.Errorf("%s has no keys; remove it or give it a value", what)
+	}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := node.Content[i]
+		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" {
+			return fmt.Errorf("%s has a key that is not a name", what)
+		}
+		if seen[key.Value] {
+			return fmt.Errorf("the key %s is in %s more than once", key.Value, what)
+		}
+		seen[key.Value] = true
+		if err := fn(key.Value, node.Content[i+1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// namespaceList reads a list of namespace names. A list with no names could
+// mean all namespaces or none, so it is an error, with or without brackets.
+func namespaceList(node *yaml.Node, what string) ([]string, error) {
+	if node.Kind != yaml.SequenceNode || len(node.Content) == 0 {
+		return nil, fmt.Errorf("%s is not a list with one name or more; remove the key to set no limit", what)
+	}
+	names := make([]string, 0, len(node.Content))
+	for _, item := range node.Content {
+		if item.Kind != yaml.ScalarNode || item.ShortTag() == "!!null" || !dnsLabel.MatchString(item.Value) {
+			return nil, fmt.Errorf("%s: %q is not a namespace name", what, item.Value)
+		}
+		names = append(names, item.Value)
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 // Source returns the path of the policy file, or an empty string for the
@@ -511,25 +562,27 @@ func isHelm(r *Request) bool {
 	// The API server also takes the object name of a list or watch from a
 	// metadata.name field selector.
 	for _, selector := range r.FieldSelector {
-		if name, ok := fieldSelectorName(selector); ok && strings.HasPrefix(name, helmReleasePrefix) {
-			return true
+		for _, name := range fieldSelectorNames(selector) {
+			if strings.HasPrefix(name, helmReleasePrefix) {
+				return true
+			}
 		}
 	}
 	return slices.ContainsFunc(r.LabelSelector, selectsHelmOwner)
 }
 
-// fieldSelectorName returns the value of a metadata.name=VALUE or
+// fieldSelectorNames returns the value of each metadata.name=VALUE or
 // metadata.name==VALUE term. It follows the field selector syntax of the API
 // server: a comma separates terms, and a backslash escapes the next
 // character.
-func fieldSelectorName(selector string) (string, bool) {
+func fieldSelectorNames(selector string) []string {
+	var names []string
 	for _, term := range splitUnescaped(selector, ',') {
-		field, value, ok := cutFieldTerm(term)
-		if ok && field == "metadata.name" {
-			return value, true
+		if field, value, ok := cutFieldTerm(term); ok && field == "metadata.name" {
+			names = append(names, value)
 		}
 	}
-	return "", false
+	return names
 }
 
 func splitUnescaped(s string, sep byte) []string {

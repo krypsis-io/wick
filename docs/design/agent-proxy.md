@@ -126,7 +126,7 @@ namespaces:
 redact_ips: false              # turns the ipv4 and ipv6 rules on
 ```
 
-Namespace names are exact. The file has no key that removes a built-in deny or allows a write.
+Namespace names are exact. The file has no key that removes a built-in deny or allows a write. A key with no value, an empty list and an empty `namespaces` map each stop the session, because such a key could mean no limit or a limit that permits nothing.
 
 ### Configuration in proxy mode
 
