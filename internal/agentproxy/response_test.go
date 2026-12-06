@@ -2,6 +2,7 @@ package agentproxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
@@ -1181,14 +1182,34 @@ func TestStreamSlotsDoNotBlockReads(t *testing.T) {
 	up := &holdUpstream{release: make(chan struct{})}
 	s := responderSession(t, testResponder(t, false, nil), up)
 
+	client := sessionClient(t, s)
+	client.Timeout = 0
 	streams := make([]*http.Response, maxStreamRequests)
 	var wg sync.WaitGroup
 	for i := range streams {
 		wg.Go(func() {
-			streams[i] = openStream(t, s, "/api/v1/pods?watch=true&hold=1")
+			// The timer ends only a stream that has no first event in time.
+			// A stream that has its first event stays open.
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			timer := time.AfterFunc(30*time.Second, cancel)
+			defer timer.Stop()
+			req, err := http.NewRequestWithContext(ctx, "GET", "https://"+s.Addr()+"/api/v1/pods?watch=true&hold=1", nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+s.Token())
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Errorf("watch %d did not open within 30 seconds: %v", i, err)
+				return
+			}
+			t.Cleanup(func() { resp.Body.Close() })
+			streams[i] = resp
 			// The first event proves that the response stage runs the stream.
-			if _, err := bufio.NewReader(streams[i].Body).ReadString('\n'); err != nil {
-				t.Errorf("watch %d: %v", i, err)
+			if _, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil {
+				t.Errorf("watch %d had no first event within 30 seconds: %v", i, err)
 			}
 		})
 	}

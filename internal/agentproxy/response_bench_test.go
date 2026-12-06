@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,6 +76,11 @@ func BenchmarkList10k(b *testing.B) {
 	var peak atomic.Uint64
 	stop := make(chan struct{})
 	sampled := make(chan struct{})
+	stopSampler := sync.OnceFunc(func() {
+		close(stop)
+		<-sampled
+	})
+	b.Cleanup(stopSampler)
 	runtime.GC()
 	go func() {
 		defer close(sampled)
@@ -103,8 +109,7 @@ func BenchmarkList10k(b *testing.B) {
 			b.Fatalf("the output has %d bytes for %d bytes of input", len(out), len(body))
 		}
 	}
-	close(stop)
-	<-sampled
+	stopSampler()
 	b.ReportMetric(float64(len(body))/(1<<20), "body-MiB")
 	b.ReportMetric(float64(peak.Load())/(1<<20), "peak-heap-MiB")
 }
