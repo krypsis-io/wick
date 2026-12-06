@@ -1,0 +1,100 @@
+[
+  {
+    "command": "kubectl get pods",
+    "method": "GET",
+    "path": "/api",
+    "accept": "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json",
+    "want": "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json"
+  },
+  {
+    "command": "kubectl get pods",
+    "method": "GET",
+    "path": "/apis",
+    "accept": "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json",
+    "want": "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json"
+  },
+  {
+    "command": "kubectl get pods",
+    "method": "GET",
+    "path": "/api/v1",
+    "accept": "application/json, */*",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl get pods",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods",
+    "accept": "application/json;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json",
+    "want": "application/json;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1beta1;g=meta.k8s.io,application/json"
+  },
+  {
+    "command": "kubectl get pods -o yaml",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods",
+    "accept": "application/json",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl get pod web -o json",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "accept": "application/json",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl describe pod web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "accept": "application/vnd.kubernetes.protobuf,application/json",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl describe pod web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/events",
+    "accept": "application/vnd.kubernetes.protobuf,application/json",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl logs web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web",
+    "accept": "application/json, */*",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl logs web",
+    "method": "GET",
+    "path": "/api/v1/namespaces/default/pods/web/log",
+    "accept": "application/json, */*",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl explain pods",
+    "method": "GET",
+    "path": "/openapi/v3",
+    "accept": "application/json, */*",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl explain pods",
+    "method": "GET",
+    "path": "/openapi/v2",
+    "accept": "application/com.github.proto-openapi.spec.v2@v1.0+protobuf",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl auth can-i list pods",
+    "method": "POST",
+    "path": "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+    "accept": "application/vnd.kubernetes.protobuf,application/json",
+    "want": "application/json"
+  },
+  {
+    "command": "kubectl version",
+    "method": "GET",
+    "path": "/version",
+    "accept": "application/json, */*",
+    "want": "application/json"
+  }
+]
