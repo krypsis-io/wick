@@ -158,11 +158,17 @@ func startStream(t *testing.T, p *proxy, args ...string) *stream {
 func (s *stream) waitFor(t *testing.T, what string, match func(string) bool) {
 	t.Helper()
 	deadline := time.Now().Add(90 * time.Second)
-	for !match(s.out.String()) {
+	for {
+		// Read the output before the exit check, so that the matched output
+		// arrived while the stream was open.
+		out := s.out.String()
 		select {
 		case <-s.exited:
 			t.Fatalf("kubectl %s exited before %s: %s\n%s", s.args, what, s.stderr.String(), s.out.String())
 		default:
+		}
+		if match(out) {
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("kubectl %s did not show %s:\n%s", s.args, what, s.out.String())
@@ -242,6 +248,9 @@ func TestWickRun(t *testing.T) {
 	})
 
 	tickerValue := awsKeyID(t)
+	// logsBefore is the number of pod log records in the audit file before
+	// the log follow starts.
+	logsBefore := -1
 	t.Run("log follow delivers lines", func(t *testing.T) {
 		name := "wick-e2e-ticker-" + randFrom(lower, 6)
 		podSpec, err := json.Marshal(map[string]any{
@@ -267,6 +276,7 @@ func TestWickRun(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		logsBefore = len(podLogRecords(readAudit(t, w.audit)))
 		follow := startStream(t, p, "logs", "-f", name, "-n", namespace)
 		ticks := regexp.MustCompile(`tick (\d+) aws_access_key_id=\[REDACTED\]`)
 		last := func(s string) int {
@@ -304,18 +314,16 @@ func TestWickRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(p.kubeconfig)); !os.IsNotExist(err) {
 		t.Errorf("the session directory still exists after wick run: %v", err)
 	}
-	checkAudit(t, w.audit, allSecrets)
+	checkAudit(t, w.audit, allSecrets, logsBefore)
 }
 
-// checkAudit checks that the audit file starts with the session line, holds
-// the watch and the log follow, and holds no secret value.
-func checkAudit(t *testing.T, path string, secrets []secret) {
+// readAudit returns the lines of the audit file as JSON objects.
+func readAudit(t *testing.T, path string) []map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkNoSecret(t, "audit file", string(data), secrets)
 	var events []map[string]any
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {
@@ -325,13 +333,43 @@ func checkAudit(t *testing.T, path string, secrets []secret) {
 		}
 		events = append(events, ev)
 	}
+	return events
+}
+
+func podLogRecords(events []map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, ev := range events {
+		if ev["resource"] == "pods" && ev["subresource"] == "log" {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// checkAudit checks that the audit file starts with the session line, holds
+// the watch and the log follow, and holds no secret value. The log follow is
+// a pod log record after the first logsBefore ones, and it ran for at least a
+// second.
+func checkAudit(t *testing.T, path string, secrets []secret, logsBefore int) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkNoSecret(t, "audit file", string(data), secrets)
+	events := readAudit(t, path)
 	if len(events) < 3 || events[0]["event"] != "session" || events[0]["policy_file"] != "built-in" || events[0]["context"] != env.context {
 		t.Fatalf("the audit file does not start with the session line:\n%s", data)
 	}
 	var watch, follow bool
 	for _, ev := range events {
 		watch = watch || (ev["verb"] == "watch" && ev["resource"] == "configmaps")
-		follow = follow || (ev["resource"] == "pods" && ev["subresource"] == "log")
+	}
+	if logs := podLogRecords(events); logsBefore >= 0 && len(logs) > logsBefore {
+		for _, ev := range logs[logsBefore:] {
+			d, _ := ev["duration_ms"].(float64)
+			follow = follow || d >= 1000
+		}
 	}
 	if !watch || !follow {
 		t.Errorf("the audit file has watch %t and log %t, want both:\n%s", watch, follow, data)
