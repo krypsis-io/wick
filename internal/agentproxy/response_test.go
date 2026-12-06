@@ -1235,7 +1235,22 @@ func TestStreamSlotsDoNotBlockReads(t *testing.T) {
 	streams[0].Body.Close()
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		resp := openStream(t, s, "/api/v1/pods?watch=true&hold=1")
+		// The open gets the rest of the retry time. The context ends with
+		// the test, so the body stays open until cleanup.
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		timer := time.AfterFunc(time.Until(deadline), cancel)
+		req, err := http.NewRequestWithContext(ctx, "GET", "https://"+s.Addr()+"/api/v1/pods?watch=true&hold=1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+s.Token())
+		resp, err := client.Do(req)
+		timer.Stop()
+		if err != nil {
+			t.Fatalf("a watch did not open before the retry deadline: %v", err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
 		if resp.StatusCode == http.StatusOK {
 			break
 		}
