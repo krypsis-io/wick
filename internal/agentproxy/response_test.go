@@ -1471,3 +1471,23 @@ func TestResponderRejectsPartialContent(t *testing.T) {
 		})
 	}
 }
+
+func TestKeyCacheByteLimit(t *testing.T) {
+	r := redactor{detector: proxyDetector(t, false), replacer: redact.Redacted}.forResponse()
+	big := strings.Repeat("k", maxCachedKeyBytes/4)
+	for i := range 4 {
+		r.key(fmt.Sprintf("%d%s", i, big))
+	}
+	if r.keyBytes > maxCachedKeyBytes || len(r.keys) != 1 {
+		t.Errorf("the cache holds %d keys and %d bytes, want 1 key and at most %d bytes", len(r.keys), r.keyBytes, maxCachedKeyBytes)
+	}
+	// A short key still fits after a long key was not cached.
+	r.key("short")
+	if _, ok := r.keys["short"]; !ok {
+		t.Error("a short key was not cached")
+	}
+	key := randomAWSKeyID(t)
+	if got := r.key(key + " " + big); got != "[REDACTED] "+big {
+		t.Errorf("a key that is not cached was not redacted: %.40s", got)
+	}
+}

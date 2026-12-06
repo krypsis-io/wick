@@ -72,6 +72,8 @@ type redactor struct {
 	// keys holds the detector result for each object key of one response.
 	// A list repeats the same keys in every item.
 	keys map[string]string
+	// keyBytes is the size of the keys and results in keys.
+	keyBytes int
 	// tableNames holds the name columns of the last Table that had column
 	// definitions. In a Table watch, the API server sends the column
 	// definitions in the first event only.
@@ -82,10 +84,16 @@ type redactor struct {
 // one watch stream, uses it from one goroutine.
 func (r redactor) forResponse() *redactor {
 	r.keys = make(map[string]string)
+	r.keyBytes = 0
 	return &r
 }
 
-const maxCachedKeys = 4096
+// The key cache lives as long as a watch stream, so it has a byte limit as
+// well as an entry limit.
+const (
+	maxCachedKeys     = 4096
+	maxCachedKeyBytes = 1 << 20
+)
 
 // redactKeys runs every object key under v through the detector.
 // format.ProcessJSON checks values only, and a key can hold a value: the
@@ -138,11 +146,16 @@ func (r *redactor) key(key string) string {
 		return out
 	}
 	out, _ := format.ProcessPlain(key, r.detector, r.replacer)
+	if r.keys == nil {
+		return out
+	}
 	if len(r.keys) >= maxCachedKeys {
 		clear(r.keys)
+		r.keyBytes = 0
 	}
-	if r.keys != nil {
+	if size := len(key) + len(out); r.keyBytes+size <= maxCachedKeyBytes {
 		r.keys[key] = out
+		r.keyBytes += size
 	}
 	return out
 }
