@@ -141,6 +141,7 @@ Structural rules run first. The detector then runs on all remaining strings, thr
 
 ### Pod logs
 
+- The response stage sends each `pods/log` response through the line redactor with the detector of the session. The response must have `Content-Type` `text/plain`, or `application/json` for an error Status. Any other content type returns 502.
 - The proxy buffers by line and flushes each line.
 - A private key block is held from its BEGIN line to its END line, up to 64 KiB or 200 lines. On a limit, stream end or disconnect, the proxy drops the block and writes a marker.
 - `kubectl logs --tail` can start inside a key, after the BEGIN line. So a whole line of exactly 64 base64 characters, or exactly 70 for an OpenSSH key, becomes `[REDACTED]`, as do the next shorter base64 line and any END line after it. With `timestamps=true`, these rules apply to the text after the timestamp. White space around the line does not count. Plain `wick` does not change.

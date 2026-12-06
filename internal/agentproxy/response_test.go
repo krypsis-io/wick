@@ -191,7 +191,11 @@ func TestResponseContentType(t *testing.T) {
 	for _, contentType := range rejected {
 		t.Run("rejects "+contentType, func(t *testing.T) {
 			s := responderSession(t, testResponder(t, false, nil), serve(contentType, body))
-			for _, path := range []string{"/api/v1/pods", "/api/v1/pods?watch=1", "/api/v1/namespaces/default/pods/a/log", "/version"} {
+			paths := []string{"/api/v1/pods", "/api/v1/pods?watch=1", "/version"}
+			if contentType != "text/plain" {
+				paths = append(paths, podLogPath)
+			}
+			for _, path := range paths {
 				got := do(t, s, "GET", path)
 				wantStatus(t, got, http.StatusBadGateway)
 				wantAbsent(t, got, marker)
@@ -1302,4 +1306,71 @@ func wantStreamError(t *testing.T, body string, events int) {
 	if last["type"] != "ERROR" || at(t, last, "object", "kind") != "Status" || !strings.HasPrefix(message, "wick: ") {
 		t.Errorf("the last event is not an ERROR event from the proxy: %s", lines[len(lines)-1])
 	}
+}
+
+func TestResponderRedactsPodLogs(t *testing.T) {
+	key := randomAWSKeyID(t)
+	logs := "start\ntoken " + key + "\nnode " + ipShaped + "\ntail " + key
+	var query atomic.Value
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		query.Store(r.URL.RawQuery)
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, logs)
+	}
+	// Config.Redact is not the detector of the session, so a log line that
+	// went through it would hold its marker.
+	session := func(t *testing.T, r *Responder, handler http.Handler) *Session {
+		return startSession(t, Config{
+			Upstream: startUpstream(t, handler, &clientcmdapi.AuthInfo{Token: randomToken(t)}),
+			Response: r.Handle,
+			Redact:   func(string) string { return "config-redact" },
+		})
+	}
+
+	t.Run("plain log", func(t *testing.T) {
+		got := do(t, session(t, testResponder(t, true, nil), http.HandlerFunc(handler)), "GET", podLogPath+"?container=app")
+		wantOK(t, got)
+		wantAbsent(t, got, key)
+		if want := "start\ntoken [REDACTED]\nnode [REDACTED]\ntail [REDACTED]"; got.body != want {
+			t.Errorf("body = %q, want %q", got.body, want)
+		}
+		if ct := got.header.Get("Content-Type"); ct != "text/plain" || got.header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("Content-Type = %q, X-Content-Type-Options = %q", ct, got.header.Get("X-Content-Type-Options"))
+		}
+	})
+
+	t.Run("limitBytes drops the last partial line", func(t *testing.T) {
+		got := do(t, session(t, testResponder(t, false, nil), http.HandlerFunc(handler)), "GET", podLogPath+"?follow=true&limitBytes=4096")
+		wantOK(t, got)
+		wantAbsent(t, got, key)
+		if q, _ := query.Load().(string); q != "follow=true&limitBytes=4096" {
+			t.Errorf("the upstream query = %q", q)
+		}
+		if want := "start\ntoken [REDACTED]\nnode " + ipShaped + "\n" + incompleteLineMarker; !strings.HasPrefix(got.body, want) {
+			t.Errorf("body = %q, want the prefix %q", got.body, want)
+		}
+	})
+
+	t.Run("an error Status keeps its JSON content type", func(t *testing.T) {
+		errorBody := `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"container app token ` + key + `","code":400}` + "\n"
+		handler := func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, errorBody)
+		}
+		got := do(t, session(t, testResponder(t, false, nil), http.HandlerFunc(handler)), "GET", podLogPath)
+		if got.code != http.StatusBadRequest || got.header.Get("Content-Type") != "application/json" {
+			t.Fatalf("got %d with Content-Type %q: %s", got.code, got.header.Get("Content-Type"), got.body)
+		}
+		wantAbsent(t, got, key)
+		if !strings.Contains(got.body, "container app token [REDACTED]") {
+			t.Errorf("body = %q", got.body)
+		}
+	})
+
+	t.Run("another content type returns 502", func(t *testing.T) {
+		got := do(t, session(t, testResponder(t, false, nil), serve("text/html", logs)), "GET", podLogPath)
+		wantStatus(t, got, http.StatusBadGateway)
+		wantAbsent(t, got, key)
+	})
 }

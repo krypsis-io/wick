@@ -112,6 +112,10 @@ func (r *Responder) Handle(req *Request, resp *http.Response) error {
 		return fail(errContentEncoding)
 	}
 
+	if IsPodLog(req) {
+		return r.podLog(resp, from, upstream, s, fail)
+	}
+
 	red := r.red.forResponse()
 	secret := req.IsResource && req.Resource == "secrets"
 	switch {
@@ -322,6 +326,38 @@ func (r *Responder) healthz(resp *http.Response, from http.Header, upstream io.R
 	text := r.Redact(strings.ToValidUTF8(string(raw), "�"))
 	setBody(resp, []byte(text), s, "text/plain; charset=utf-8")
 	return nil
+}
+
+// podLog gives the agent the pod log through RedactLogStream. An error on a
+// log request is a one-line JSON Status, and keeps its JSON content type.
+func (r *Responder) podLog(resp *http.Response, from http.Header, upstream io.ReadCloser, s *slot, fail func(error) error) error {
+	contentType := "text/plain"
+	if _, ok := jsonContentType(from); ok {
+		contentType = "application/json"
+	} else if mediaType, _, err := mime.ParseMediaType(from.Get("Content-Type")); err != nil || len(from.Values("Content-Type")) != 1 || mediaType != "text/plain" {
+		return fail(errContentType)
+	}
+	if resp.Request == nil || resp.Request.URL == nil {
+		return fail(errors.New("the pod log response has no request"))
+	}
+	resp.Body = &slotCloser{ReadCloser: upstream, slot: s}
+	if err := RedactLogStream(resp, resp.Request.URL.Query(), r.Redact); err != nil {
+		return fail(err)
+	}
+	setBodyHeaders(resp.Header, contentType)
+	return nil
+}
+
+// slotCloser is an upstream body that frees its slot when it is closed.
+type slotCloser struct {
+	io.ReadCloser
+	slot *slot
+}
+
+func (c *slotCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.slot.release()
+	return err
 }
 
 func setBody(resp *http.Response, body []byte, s *slot, contentType string) {
