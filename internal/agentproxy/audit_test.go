@@ -14,6 +14,8 @@ import (
 type eventLog struct {
 	mu     sync.Mutex
 	events []Event
+	// seen is the number of events that last has returned.
+	seen int
 }
 
 func (l *eventLog) record(ev Event) {
@@ -22,14 +24,26 @@ func (l *eventLog) record(ev Event) {
 	l.events = append(l.events, ev)
 }
 
+// last waits for an event that it has not returned yet. The session records
+// a request in a deferred call, which can run after the agent has the
+// response.
 func (l *eventLog) last(t *testing.T) Event {
 	t.Helper()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.events) == 0 {
-		t.Fatal("the session recorded no event")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		l.mu.Lock()
+		if len(l.events) > l.seen {
+			l.seen = len(l.events)
+			ev := l.events[len(l.events)-1]
+			l.mu.Unlock()
+			return ev
+		}
+		l.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("the session recorded no new event")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return l.events[len(l.events)-1]
 }
 
 func (l *eventLog) len() int {
@@ -168,6 +182,11 @@ func TestRecordWatchBeforeClose(t *testing.T) {
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
+	}
+	// Close returns after the record of every request, so the event is
+	// already there.
+	if n := log.len(); n != 1 {
+		t.Fatalf("the session recorded %d events when Close returned, want 1", n)
 	}
 	if ev := log.last(t); ev.Verb != "watch" || ev.Status != http.StatusOK {
 		t.Errorf("event = %+v", ev)
