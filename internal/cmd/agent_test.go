@@ -35,6 +35,8 @@ const (
 	helperWickEnv = "WICK_TEST_RUN_AS_WICK"
 	// helperAgentEnv makes the test binary run as an agent.
 	helperAgentEnv = "WICK_TEST_RUN_AS_AGENT"
+	// helperPluginEnv makes the test binary run as a kubeconfig exec plugin.
+	helperPluginEnv = "WICK_TEST_RUN_AS_PLUGIN"
 
 	testContext   = "test-context"
 	testNamespace = "payments"
@@ -565,6 +567,116 @@ func TestSessionIgnoresHashStyle(t *testing.T) {
 	if err != nil || strings.Contains(body, api.envValue) || !strings.Contains(body, `"value":"[REDACTED]"`) {
 		t.Errorf("response %s, err %v, want the standard placeholder", body, err)
 	}
+}
+
+// startWithin runs startAgentSession and fails the test when it does not
+// return within limit.
+func startWithin(ctx context.Context, t *testing.T, f proxyFlags, stderr io.Writer, limit time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		a, err := startAgentSession(ctx, f, stderr)
+		if err == nil {
+			_ = a.close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("the start did not return within %s", limit)
+		return nil
+	}
+}
+
+// Another session holds the token file. The end of the start context must
+// end the wait for the lock.
+func TestSaveTokensLockWaitStops(t *testing.T) {
+	kubeconfig, _ := testCluster(t)
+	tokenFile := filepath.Join(t.TempDir(), "tokens.enc")
+	unlock, err := lockTokenFile(tokenFile, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unlock)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	var stderr syncBuffer
+	err = startWithin(ctx, t, proxyFlags{kubeconfig: kubeconfig, context: testContext, tokenize: true, saveTokens: tokenFile}, &stderr, 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "stopped waiting for "+tokenFile+".lock") {
+		t.Errorf("err = %v", err)
+	}
+	if !strings.Contains(stderr.String(), "wick: waiting for "+tokenFile+".lock") {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+// hangingPluginKubeconfig changes the user of the test kubeconfig to an exec
+// plugin that waits for a long time, as a plugin that waits for a login does.
+func hangingPluginKubeconfig(t *testing.T, kubeconfig string) {
+	t.Helper()
+	cfg, err := clientcmd.LoadFromFile(kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AuthInfos["test-user"] = &clientcmdapi.AuthInfo{Exec: &clientcmdapi.ExecConfig{
+		APIVersion:      "client.authentication.k8s.io/v1",
+		Command:         self,
+		Env:             []clientcmdapi.ExecEnvVar{{Name: helperPluginEnv, Value: "hang"}},
+		InteractiveMode: clientcmdapi.NeverExecInteractiveMode,
+	}}
+	if err := clientcmd.WriteToFile(*cfg, kubeconfig); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIdentityCheckStopsWithHangingPlugin(t *testing.T) {
+	t.Run("interrupted", func(t *testing.T) {
+		kubeconfig, _ := testCluster(t)
+		hangingPluginKubeconfig(t, kubeconfig)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		err := startWithin(ctx, t, proxyFlags{kubeconfig: kubeconfig, context: testContext}, io.Discard, 3*time.Second)
+		if !errors.Is(err, errInterrupted) || exitCode(err) != 2 {
+			t.Errorf("err = %v, want errInterrupted", err)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		kubeconfig, _ := testCluster(t)
+		hangingPluginKubeconfig(t, kubeconfig)
+		orig := identityTimeout
+		identityTimeout = 300 * time.Millisecond
+		t.Cleanup(func() { identityTimeout = orig })
+		err := startWithin(context.Background(), t, proxyFlags{kubeconfig: kubeconfig, context: testContext}, io.Discard, 3*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "wick: the identity check did not finish") || exitCode(err) != 2 {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+// syncBuffer is a bytes.Buffer that a goroutine can write while the test
+// reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestSaveTokensNeedsTokenize(t *testing.T) {

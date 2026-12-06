@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/zalando/go-keyring"
 
@@ -108,16 +111,7 @@ func lockTokenMap(path string) (unlock func(), err error) {
 // lockTokenFile is lockTokenMap for any token file. With private set, the
 // directory gets mode 0700 also when it exists.
 func lockTokenFile(path string, private bool) (unlock func(), err error) {
-	dir := filepath.Dir(path)
-	if private {
-		err = state.MkdirPrivate(dir)
-	} else {
-		err = os.MkdirAll(dir, 0o700)
-	}
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := openLockFile(path, private)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +120,53 @@ func lockTokenFile(path string, private bool) (unlock func(), err error) {
 		return nil, fmt.Errorf("cannot lock %s: %w", f.Name(), err)
 	}
 	return func() { _ = f.Close() }, nil
+}
+
+// lockTokenFileContext is lockTokenFile that stops waiting for the lock when
+// ctx ends. A blocking lock call does not return on a signal, so it polls.
+func lockTokenFileContext(ctx context.Context, path string, stderr io.Writer) (unlock func(), err error) {
+	f, err := openLockFile(path, false)
+	if err != nil {
+		return nil, err
+	}
+	wait := 50 * time.Millisecond
+	for told := false; ; told = true {
+		locked, err := tryLockFile(f)
+		if err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("cannot lock %s: %w", f.Name(), err)
+		}
+		if locked {
+			return func() { _ = f.Close() }, nil
+		}
+		if !told {
+			_, _ = fmt.Fprintf(stderr, "wick: waiting for %s, which another wick run holds\n", f.Name())
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, fmt.Errorf("stopped waiting for %s", f.Name())
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, time.Second)
+	}
+}
+
+// openLockFile creates the directory of the token file at path and opens
+// path.lock. With private set, the directory gets mode 0700 also when it
+// exists.
+func openLockFile(path string, private bool) (*os.File, error) {
+	dir := filepath.Dir(path)
+	var err error
+	if private {
+		err = state.MkdirPrivate(dir)
+	} else {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 }
 
 // loadTokenMap loads the token map at path. It returns an empty map and

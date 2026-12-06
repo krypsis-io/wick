@@ -179,7 +179,7 @@ func startAgentSession(ctx context.Context, f proxyFlags, stderr io.Writer) (_ *
 
 	var replacer redact.Replacer
 	if f.tokenize {
-		tokens, unlock, err := sessionTokens(f.saveTokens, stderr)
+		tokens, unlock, err := sessionTokens(ctx, f.saveTokens, stderr)
 		if err != nil {
 			return nil, err
 		}
@@ -201,9 +201,8 @@ func startAgentSession(ctx context.Context, f proxyFlags, stderr io.Writer) (_ *
 	if f.context == "" {
 		_, _ = fmt.Fprintf(stderr, "wick: using the current context %q, cluster %q\n", a.upstream.Context, a.upstream.Cluster)
 	}
-	checkIdentity(ctx, a.upstream, stderr)
-	if ctx.Err() != nil {
-		return nil, errInterrupted
+	if err := checkIdentity(ctx, a.upstream, stderr); err != nil {
+		return nil, err
 	}
 
 	if f.audit != "" {
@@ -338,12 +337,12 @@ func derivedKubeconfig(contextName, namespace, addr string, caPEM []byte, token 
 // file, it locks the file as plain wick --tokenize does and gets the key from
 // the system keychain only. The agent can read the environment and the
 // command line of wick, so --key and WICK_KEY do not apply.
-func sessionTokens(saveFile string, stderr io.Writer) (*agentproxy.Tokens, func(), error) {
+func sessionTokens(ctx context.Context, saveFile string, stderr io.Writer) (*agentproxy.Tokens, func(), error) {
 	if saveFile == "" {
 		t, err := agentproxy.NewTokens(agentproxy.TokenOptions{})
 		return t, func() {}, err
 	}
-	unlock, err := lockTokenFile(saveFile, false)
+	unlock, err := lockTokenFileContext(ctx, saveFile, stderr)
 	if err != nil {
 		return nil, nil, err
 	}

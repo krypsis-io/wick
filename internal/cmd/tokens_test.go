@@ -27,6 +27,10 @@ func TestMain(m *testing.M) {
 		Execute()
 	case os.Getenv(helperAgentEnv) != "":
 		os.Exit(agentHelper(os.Getenv(helperAgentEnv)))
+	case os.Getenv(helperPluginEnv) == "hang":
+		// A plugin that waits for a login that never comes.
+		time.Sleep(5 * time.Second)
+		os.Exit(1)
 	}
 	os.Exit(m.Run())
 }

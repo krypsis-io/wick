@@ -15,8 +15,8 @@ import (
 )
 
 // identityTimeout leaves time for a kubeconfig exec plugin to ask the user
-// to log in.
-const identityTimeout = 2 * time.Minute
+// to log in. A test shortens it.
+var identityTimeout = 2 * time.Minute
 
 type resourceAttributes struct {
 	Verb     string `json:"verb"`
@@ -24,12 +24,38 @@ type resourceAttributes struct {
 	Resource string `json:"resource"`
 }
 
-// checkIdentity warns on w when the identity of the upstream can read
-// Secrets in all namespaces or has cluster-admin access. It sends
-// SelfSubjectAccessReview requests as raw JSON. It never stops the session.
-func checkIdentity(ctx context.Context, up *agentproxy.Upstream, w io.Writer) {
-	ctx, cancel := context.WithTimeout(ctx, identityTimeout)
+// checkIdentity runs reviewIdentity and waits for it until ctx ends or
+// identityTimeout passes. client-go runs a kubeconfig exec plugin without a
+// context, so a request cannot stop a plugin that waits for a login. In that
+// case checkIdentity returns an error and leaves the plugin running. The
+// plugin is in the process group of wick, so a Ctrl-C from the terminal also
+// reaches it. Otherwise it runs until it exits by itself.
+func checkIdentity(ctx context.Context, up *agentproxy.Upstream, w io.Writer) error {
+	reviewCtx, cancel := context.WithTimeout(ctx, identityTimeout)
 	defer cancel()
+	var out bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reviewIdentity(reviewCtx, up, &out)
+	}()
+	select {
+	case <-done:
+		_, err := w.Write(out.Bytes())
+		return err
+	case <-reviewCtx.Done():
+		if ctx.Err() != nil {
+			return errInterrupted
+		}
+		return fmt.Errorf("wick: the identity check did not finish in %s; the kubeconfig credentials may need a login", identityTimeout)
+	}
+}
+
+// reviewIdentity warns on w when the identity of the upstream can read
+// Secrets in all namespaces or has cluster-admin access. It sends
+// SelfSubjectAccessReview requests as raw JSON. A failed review gives a
+// warning, not an error.
+func reviewIdentity(ctx context.Context, up *agentproxy.Upstream, w io.Writer) {
 	client := &http.Client{Transport: up.Transport}
 	ask := func(attrs resourceAttributes) (bool, error) { return accessReview(ctx, client, up, attrs) }
 
