@@ -1,10 +1,12 @@
 package agentproxy
 
 import (
+	"bufio"
 	"io"
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -105,6 +107,44 @@ func TestRecordLogStreamRedactions(t *testing.T) {
 	wantOK(t, got)
 	wantAbsent(t, got, key)
 	if ev := log.last(t); ev.Subresource != "log" || ev.Redacted < 1 {
+		t.Errorf("event = %+v", ev)
+	}
+}
+
+// The reverse proxy aborts the handler when the agent disconnects during a
+// stream. The session must still record the request once.
+func TestRecordStreamAfterDisconnect(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		for {
+			_, _ = io.WriteString(w, "a log line\n")
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	})
+	s, log := auditSession(t, handler, allowAll)
+	resp := openStream(t, s, podLogPath+"?follow=true")
+	if _, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for log.len() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the session recorded no event after the agent disconnected")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := log.len(); n != 1 {
+		t.Errorf("the session recorded %d events, want 1", n)
+	}
+	if ev := log.last(t); ev.Subresource != "log" || ev.Status != http.StatusOK || ev.Decision != DecisionAllow {
 		t.Errorf("event = %+v", ev)
 	}
 }

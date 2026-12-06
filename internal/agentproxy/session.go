@@ -199,45 +199,48 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.active.Done()
+	var ev Event
 	if s.cfg.Record == nil {
-		s.serve(w, r)
+		s.serve(w, r, &ev)
 		return
 	}
 	start := time.Now()
 	sw := &statusWriter{ResponseWriter: w}
-	ev := s.serve(sw, r)
-	ev.Status = sw.status
-	ev.Duration = time.Since(start)
-	s.cfg.Record(ev)
+	// The reverse proxy panics with http.ErrAbortHandler when the agent
+	// disconnects during a stream. The deferred call records the request and
+	// lets the panic continue.
+	defer func() {
+		ev.Status = sw.status
+		ev.Duration = time.Since(start)
+		s.cfg.Record(ev)
+	}()
+	s.serve(sw, r, &ev)
 }
 
-// serve handles one request and returns its event without the status and
-// the duration.
-func (s *Session) serve(w http.ResponseWriter, r *http.Request) Event {
-	start := time.Now()
+// serve handles one request and fills ev, except for the status and the
+// duration.
+func (s *Session) serve(w http.ResponseWriter, r *http.Request, ev *Event) {
+	*ev = newEvent(time.Now(), r.Method, nil)
 	if !s.authorized(r) {
 		writeStatus(w, http.StatusUnauthorized, "Unauthorized", "wick: the session token is missing or wrong")
-		ev := newEvent(start, r.Method, nil)
 		ev.Decision = DecisionUnauthorized
-		return ev
+		return
 	}
 	// An upgraded connection carries raw bytes in both directions, so no
 	// response stage could see them. The API server also serves watches over
 	// WebSocket. No request that the proxy allows needs an upgrade.
 	if isUpgrade(r) {
 		writeStatus(w, http.StatusForbidden, "Forbidden", "wick: protocol upgrades are not supported by the agent proxy")
-		ev := newEvent(start, r.Method, nil)
 		ev.Decision = DecisionDeny
-		return ev
+		return
 	}
 	req, err := ParseRequest(r.Method, r.URL)
 	if err != nil {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "wick: "+err.Error())
-		ev := newEvent(start, r.Method, nil)
 		ev.Decision = DecisionInvalid
-		return ev
+		return
 	}
-	ev := newEvent(start, r.Method, req)
+	*ev = newEvent(ev.Time, r.Method, req)
 	if d := s.cfg.Policy(req); !d.Allow {
 		message := d.Message
 		if message == "" {
@@ -245,14 +248,14 @@ func (s *Session) serve(w http.ResponseWriter, r *http.Request) Event {
 		}
 		writeStatus(w, http.StatusForbidden, "Forbidden", message)
 		ev.Decision = DecisionDeny
-		return ev
+		return
 	}
 	// Close can start while the policy runs. A request must not start
 	// upstream work, such as an exec plugin, after that.
 	if s.ctx.Err() != nil {
 		writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "wick: the session is closed")
 		ev.Decision = DecisionClosed
-		return ev
+		return
 	}
 	ev.Decision = DecisionAllow
 	if !req.IsResource {
@@ -263,12 +266,11 @@ func (s *Session) serve(w http.ResponseWriter, r *http.Request) Event {
 	cleanHeaders(r.Header)
 
 	f := &flow{request: req, accept: accept, marked: s.cfg.Upstream.marked}
+	defer func() { ev.Redacted = f.redacted.Load() }()
 	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), flowKey{}, f))
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
-	ev.Redacted = f.redacted.Load()
-	return ev
 }
 
 // isUpgrade reports whether the request asks for a protocol upgrade.
