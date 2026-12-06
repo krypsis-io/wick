@@ -665,9 +665,12 @@ func TestLogStreamDisconnect(t *testing.T) {
 		t.Fatal("the upstream request is still open after the agent disconnected")
 	}
 	n += <-more
-	if string(got[:n]) != "starting\n" {
-		wantNoLine(t, string(got[:n]), keyLines)
-		t.Errorf("the agent got %q", got[:n])
+	// The drop marker for the held block can arrive before the close takes
+	// effect. No line of the key may arrive.
+	out := strings.TrimPrefix(string(got[:n]), "starting\n")
+	wantNoLine(t, out, keyLines)
+	if out != "" && out != incompleteKeyMarker+"\n" {
+		t.Errorf("the agent got %q after the first line", out)
 	}
 }
 
