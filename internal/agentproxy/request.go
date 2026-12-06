@@ -31,6 +31,7 @@ type Request struct {
 var (
 	errPathNotClean  = errors.New("the request path is not in canonical form")
 	errUnknownMethod = errors.New("the request method is not supported")
+	errNoResource    = errors.New("the request path has no resource after watch or proxy")
 )
 
 var methodVerbs = map[string]string{
@@ -83,7 +84,9 @@ func ParseRequest(method string, u *url.URL) (*Request, error) {
 	prefixVerb := ""
 	if parts[0] == "watch" || parts[0] == "proxy" {
 		if len(parts) == 1 {
-			return req, nil
+			// The API server rejects these paths too: the prefix needs a
+			// resource after it.
+			return nil, errNoResource
 		}
 		prefixVerb = parts[0]
 		parts = parts[1:]

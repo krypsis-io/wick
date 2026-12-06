@@ -176,10 +176,20 @@ func serverCAPEM(srv *httptest.Server) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
 }
 
+// testBinary returns the absolute path of the test binary. client-go resolves
+// a relative plugin path from the kubeconfig directory.
+func testBinary() string {
+	if p, err := os.Executable(); err == nil {
+		return p
+	}
+	p, _ := filepath.Abs(os.Args[0])
+	return p
+}
+
 func execUser(mode, value string) *clientcmdapi.AuthInfo {
 	return &clientcmdapi.AuthInfo{Exec: &clientcmdapi.ExecConfig{
 		APIVersion:      "client.authentication.k8s.io/v1",
-		Command:         os.Args[0],
+		Command:         testBinary(),
 		InteractiveMode: clientcmdapi.NeverExecInteractiveMode,
 		Env: []clientcmdapi.ExecEnvVar{
 			{Name: pluginModeEnv, Value: mode},
@@ -795,6 +805,8 @@ func TestSessionCloseEndsWatch(t *testing.T) {
 
 // Headers on an upstream 1xx response, such as 103 Early Hints, would reach
 // the agent before the response stage.
+// The test runs with the client-go transport from NewUpstream and with a
+// plain http.Transport, because the session accepts any transport.
 func TestInformationalResponseNotForwarded(t *testing.T) {
 	hint := randomToken(t)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -804,7 +816,23 @@ func TestInformationalResponseNotForwarded(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[]}`)
 	})
-	s := startSession(t, Config{Upstream: startUpstream(t, handler, &clientcmdapi.AuthInfo{Token: randomToken(t)})})
+	t.Run("client-go transport", func(t *testing.T) {
+		checkNoInformational(t, startUpstream(t, handler, &clientcmdapi.AuthInfo{Token: randomToken(t)}))
+	})
+	t.Run("plain transport", func(t *testing.T) {
+		srv := httptest.NewTLSServer(handler)
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkNoInformational(t, &Upstream{Transport: srv.Client().Transport, URL: u})
+	})
+}
+
+func checkNoInformational(t *testing.T, up *Upstream) {
+	t.Helper()
+	s := startSession(t, Config{Upstream: up})
 
 	var mu sync.Mutex
 	var informational []string

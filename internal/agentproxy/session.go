@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"strings"
 	"sync"
@@ -106,7 +107,7 @@ func New(cfg Config) (*Session, error) {
 	discard := log.New(io.Discard, "", 0)
 	s.proxy = &httputil.ReverseProxy{
 		Rewrite:        s.rewrite,
-		Transport:      cfg.Upstream.Transport,
+		Transport:      sessionTransport{next: cfg.Upstream.Transport},
 		FlushInterval:  -1,
 		ModifyResponse: s.modifyResponse,
 		ErrorHandler:   s.upstreamError,
@@ -278,6 +279,33 @@ func (s *Session) modifyResponse(resp *http.Response) error {
 		return &responseError{err: err}
 	}
 	return nil
+}
+
+// sessionTransport wraps every upstream transport that the session uses.
+// The reverse proxy forwards 1xx responses, such as 103 Early Hints, through
+// a client trace, so their headers would reach the agent before the response
+// stage. Without the trace, the transport drops them. The wrapper also makes
+// sure that the response carries its request, which the response stage reads.
+type sessionTransport struct{ next http.RoundTripper }
+
+func (t sessionTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r.WithContext(noTrace{r.Context()}))
+	if resp != nil && resp.Request == nil {
+		resp.Request = r
+	}
+	return resp, err
+}
+
+// noTrace hides any client trace from the transport. All other values,
+// the deadline and cancellation stay the same.
+type noTrace struct{ context.Context }
+
+func (c noTrace) Value(key any) any {
+	v := c.Context.Value(key)
+	if _, ok := v.(*httptrace.ClientTrace); ok {
+		return nil
+	}
+	return v
 }
 
 // dropTrailers clears the response trailers when the body ends. The

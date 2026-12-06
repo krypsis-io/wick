@@ -65,8 +65,6 @@ func TestParseRequest(t *testing.T) {
 		{"GET", "/apis", Request{Verb: "get"}},
 		{"GET", "/apis/apps", Request{Verb: "get"}},
 		{"GET", "/apis/apps/v1", Request{Verb: "get"}},
-		{"GET", "/api/v1/watch", Request{Verb: "get"}},
-		{"GET", "/api/v1/proxy", Request{Verb: "get"}},
 		{"POST", "/version", Request{Verb: "post"}},
 		{"HEAD", "/version", Request{Verb: "head"}},
 		{"DELETE", "/apis/apps/v1", Request{Verb: "delete"}},
@@ -108,6 +106,9 @@ func TestParseRequestRejects(t *testing.T) {
 		{"GET", "/api/v1/%70ods"},
 		{"CONNECT", "/api/v1/pods"},
 		{"TRACE", "/version"},
+		{"GET", "/api/v1/watch"},
+		{"GET", "/api/v1/proxy"},
+		{"GET", "/apis/apps/v1/watch"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.target, func(t *testing.T) {
