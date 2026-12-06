@@ -19,18 +19,15 @@ func openPTY() (master, tty *os.File, err error) {
 	}
 	fd := master.Fd()
 	name := make([]byte, 128)
-	for _, req := range []struct {
-		code uintptr
-		arg  uintptr
-	}{
-		{unix.TIOCPTYGRANT, 0},
-		{unix.TIOCPTYUNLK, 0},
-		{unix.TIOCPTYGNAME, uintptr(unsafe.Pointer(&name[0]))},
-	} {
-		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, req.code, req.arg); errno != 0 {
+	for _, code := range []uintptr{unix.TIOCPTYGRANT, unix.TIOCPTYUNLK} {
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, code, 0); errno != 0 {
 			_ = master.Close()
 			return nil, nil, errno
 		}
+	}
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, unix.TIOCPTYGNAME, uintptr(unsafe.Pointer(&name[0]))); errno != 0 {
+		_ = master.Close()
+		return nil, nil, errno
 	}
 	if i := bytes.IndexByte(name, 0); i >= 0 {
 		name = name[:i]
