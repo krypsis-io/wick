@@ -165,12 +165,23 @@ func TestClaudeCodeHook_BashStringResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got string
-	if err := json.Unmarshal(hookValue(t, out), &got); err != nil {
-		t.Fatalf("updatedToolOutput is not a string: %v", err)
+	var got struct {
+		Stdout      *string `json:"stdout"`
+		Stderr      *string `json:"stderr"`
+		Interrupted *bool   `json:"interrupted"`
+		IsImage     *bool   `json:"isImage"`
 	}
-	if strings.Contains(got, secret) || got == "" {
-		t.Errorf("updatedToolOutput = %q", got)
+	if err := json.Unmarshal(hookValue(t, out), &got); err != nil {
+		t.Fatalf("updatedToolOutput is not a Bash object: %v", err)
+	}
+	if got.Stdout == nil || got.Stderr == nil || got.Interrupted == nil || got.IsImage == nil {
+		t.Fatalf("updatedToolOutput misses a Bash field: %s", hookValue(t, out))
+	}
+	if strings.Contains(*got.Stdout, secret) || *got.Stdout == "" {
+		t.Errorf("stdout = %q", *got.Stdout)
+	}
+	if *got.Stderr != "" || *got.Interrupted || *got.IsImage {
+		t.Errorf("updatedToolOutput = %s", hookValue(t, out))
 	}
 }
 
@@ -325,6 +336,7 @@ func TestClaudeCodeHook_Failures(t *testing.T) {
 		{"MCP text is not a string", []byte(`{"tool_name":"mcp__x__y","tool_response":[{"type":"text","text":{"v":"` + secret + `"}}]}`), nil, newHookRedactor, `[{"text":"[wick: redaction failed]","type":"text"}]`},
 		{"Bash detector error", []byte(bashIn), nil, buildErr, bashFailed},
 		{"MCP string detector error", []byte(mcpString), nil, buildErr, stringFailed},
+		{"Bash string response detector error", []byte(`{"tool_name":"Bash","tool_response":"Error: key ` + secret + `"}`), nil, buildErr, bashFailed},
 		{"MCP blocks detector error", []byte(mcpBlocks), nil, buildErr, blocksFailed},
 		{"Bash detector panic", []byte(bashIn), nil, buildPanic, bashFailed},
 		{"Bash redaction panic", []byte(bashIn), nil, redactPanic, bashFailed},

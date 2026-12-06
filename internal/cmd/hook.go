@@ -265,11 +265,11 @@ func mustJSON(v any) json.RawMessage {
 // failedResponse returns the replacement for a tool response that could not
 // be redacted, in the shape of resp where that shape is known.
 func failedResponse(kind hookTool, resp json.RawMessage) json.RawMessage {
-	if isJSONString(resp) {
-		return failedString
-	}
 	if kind == hookBash {
 		return failedBashValue
+	}
+	if isJSONString(resp) {
+		return failedString
 	}
 	var blocks []json.RawMessage
 	if json.Unmarshal(resp, &blocks) != nil || len(blocks) == 0 {
@@ -311,9 +311,17 @@ func redactString(resp json.RawMessage, redact func(string) string) (value json.
 
 // redactBashResponse redacts stdout and stderr of a Bash tool response and
 // keeps the other fields. A failed call can give the response as a string.
+// The redacted string is returned in the Bash object shape, because Claude
+// Code can give the model the original output when the replacement does not
+// have the documented shape of the tool.
 func redactBashResponse(resp json.RawMessage, redact func(string) string) (json.RawMessage, bool, error) {
 	if v, changed, ok := redactString(resp, redact); ok {
-		return v, changed, nil
+		return mustJSON(map[string]json.RawMessage{
+			"stdout":      v,
+			"stderr":      mustJSON(""),
+			"interrupted": mustJSON(false),
+			"isImage":     mustJSON(false),
+		}), changed, nil
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(resp, &fields); err != nil || fields == nil {

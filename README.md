@@ -186,7 +186,7 @@ Other limits:
 
 ## Use with Claude Code
 
-`wick hook claude-code` runs as a Claude Code `PostToolUse` hook. It redacts the `stdout` and `stderr` of Bash calls and the text of MCP tool results before the model sees them. It uses the same detector and configuration as plain `wick`.
+`wick hook claude-code` runs as a Claude Code `PostToolUse` hook. It redacts the `stdout` and `stderr` of Bash calls and the text of MCP tool results before the model sees them. It uses the same detector and configuration as plain `wick`. It needs Claude Code 2.1.121 or later. Older versions do not apply the replacement to Bash output.
 
 Print the settings:
 
