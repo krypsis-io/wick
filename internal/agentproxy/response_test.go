@@ -2,6 +2,7 @@ package agentproxy
 
 import (
 	"bufio"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -924,18 +925,22 @@ func TestOpenAPIScan(t *testing.T) {
 	})
 
 	t.Run("an index value that is not a link goes through the detector", func(t *testing.T) {
+		digest := sha512.Sum512([]byte(key))
+		hash := fmt.Sprintf("%X", digest)
 		index := toJSON(t, map[string]any{"paths": map[string]any{
-			"api":  map[string]any{"serverRelativeURL": "/openapi/v3/api?hash=" + key},
-			"apis": map[string]any{"serverRelativeURL": "https://example.com/" + key, "note": key},
+			"api":    map[string]any{"serverRelativeURL": "/openapi/v3/api?hash=" + hash},
+			"apis":   map[string]any{"serverRelativeURL": "https://example.com/" + key, "note": key},
+			"apis/a": map[string]any{"serverRelativeURL": "/openapi/v3/apis/a?hash=" + key},
 		}})
 		got := do(t, responderSession(t, testResponder(t, false, nil), serveJSON(index)), "GET", "/openapi/v3")
 		wantOK(t, got)
 		out := decodeBody(t, got.body)
-		if at(t, out, "paths", "api", "serverRelativeURL") != "/openapi/v3/api?hash="+key {
+		if at(t, out, "paths", "api", "serverRelativeURL") != "/openapi/v3/api?hash="+hash {
 			t.Errorf("a link changed: %s", got.body)
 		}
-		if strings.Count(got.body, key) != 1 {
-			t.Errorf("a value outside a link was not redacted: %s", got.body)
+		wantAbsent(t, got, key)
+		if at(t, out, "paths", "apis/a", "serverRelativeURL") != "/openapi/v3/apis/a?hash=[REDACTED]" {
+			t.Errorf("a hash that is not a SHA-512 digest skipped the detector: %s", got.body)
 		}
 	})
 }

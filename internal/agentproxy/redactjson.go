@@ -534,8 +534,8 @@ func (r *redactor) event(ev map[string]json.RawMessage, secret bool) ([]byte, er
 }
 
 // openAPIIndexURL matches the links in the /openapi/v3 index. The hash is the
-// content hash of the linked document.
-var openAPIIndexURL = regexp.MustCompile(`^/openapi/v3/[A-Za-z0-9._/-]+\?hash=[A-Za-z0-9]+$`)
+// SHA-512 of the linked document, as 128 upper-case hex digits.
+var openAPIIndexURL = regexp.MustCompile(`^/openapi/v3/[A-Za-z0-9._/-]+\?hash=[0-9A-F]{128}$`)
 
 // openAPIIndex redacts the /openapi/v3 index. The links skip the detector,
 // because a rule that changes a hash breaks the request for the document.
