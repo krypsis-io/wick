@@ -498,6 +498,8 @@ func TestHeadersRemoved(t *testing.T) {
 		"Impersonate-Extra-Scopes", "all",
 		"impersonate-extra-reason", "none",
 		"Accept-Encoding", "gzip",
+		"Range", "bytes=0-10",
+		"If-Range", `"etag"`,
 		"User-Agent", "kubectl/v1.34.1",
 	)
 	if got.code != http.StatusOK {
@@ -506,6 +508,11 @@ func TestHeadersRemoved(t *testing.T) {
 	upstream := rec.last(t)
 	if auth := upstream.Header.Values("Authorization"); len(auth) != 1 || auth[0] != "Bearer "+rec.token {
 		t.Error("the upstream did not receive exactly the kubeconfig token")
+	}
+	for _, name := range []string{"Range", "If-Range"} {
+		if values := upstream.Header.Values(name); len(values) > 0 {
+			t.Errorf("the upstream received %s: %q", name, values)
+		}
 	}
 	for name, values := range upstream.Header {
 		if strings.HasPrefix(strings.ToLower(name), "impersonate-") {

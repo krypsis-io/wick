@@ -125,7 +125,8 @@ A repository `.wick.yaml` can only make output stricter:
 Structural rules run first. The detector then runs on all remaining strings, through `format.ProcessJSON` with one detector for each session.
 
 - The proxy decodes JSON strictly. A body that does not decode returns 502. An unknown body never passes through as plain text. The agent receives a new encoding of the decoded value, never the upstream bytes.
-- A response whose `Content-Type` is not `application/json` returns 502, except on the paths below. The response stage does not rely on the `Accept` header that the request stage sends. A response with a `Content-Encoding` returns 502.
+- A response whose `Content-Type` is not `application/json` returns 502, except on the paths below. The response stage does not rely on the `Accept` header that the request stage sends. The upstream transport can decode a gzip body before the response stage runs. A response that still has a `Content-Encoding` at the response stage returns 502.
+- A `206 Partial Content` response, or a response with a `Content-Range` header, returns 502. The proxy sends a new encoding of each body, so a byte range of the upstream body does not apply to it. The request stage removes the `Range` and `If-Range` headers.
 - `/healthz` is the only plain-text exception. Its body goes through the detector as text, and only when it is at most 256 bytes. A larger body returns 502.
 - `/openapi/*` bodies decode as JSON whatever the content type says. A body that does not decode returns 502.
 - List items from the API do not carry `kind`. The proxy reads the kind from the List's own `kind`, then from the URL path. A response from a `/secrets` path is always a Secret.

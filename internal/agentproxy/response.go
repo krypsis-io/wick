@@ -21,6 +21,7 @@ var (
 	errInFlightBytes   = errors.New("the responses in progress hold too many bytes")
 	errStatus          = errors.New("the status code is not one that the agent proxy forwards")
 	errRedirect        = errors.New("the agent proxy does not forward redirects")
+	errPartialContent  = errors.New("the agent proxy does not forward partial content")
 	errContentEncoding = errors.New("the body has a content encoding")
 	errContentType     = errors.New("the content type is not application/json")
 	errHealthz         = errors.New("the /healthz body is larger than 256 bytes")
@@ -87,6 +88,10 @@ func (r *Responder) Handle(req *Request, resp *http.Response) error {
 		return fail(errStatus)
 	case resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != http.StatusNotModified:
 		return fail(errRedirect)
+	// The proxy sends a new encoding of each body, so a byte range of the
+	// upstream body does not match the bytes that the agent receives.
+	case resp.StatusCode == http.StatusPartialContent || len(from.Values("Content-Range")) > 0:
+		return fail(errPartialContent)
 	}
 
 	s := r.limiter.acquire(isStream(req, resp))

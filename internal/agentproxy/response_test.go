@@ -1374,3 +1374,29 @@ func TestResponderRedactsPodLogs(t *testing.T) {
 		wantAbsent(t, got, key)
 	})
 }
+
+func TestResponderRejectsPartialContent(t *testing.T) {
+	marker := randomToken(t)
+	body := `{"kind":"Pod","metadata":{"name":"a"},"note":"` + marker + `"}`
+	for name, handler := range map[string]http.HandlerFunc{
+		"206": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, body)
+		},
+		"Content-Range on a 200": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/*", len(body)-1))
+			_, _ = io.WriteString(w, body)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := responderSession(t, testResponder(t, false, nil), handler)
+			for _, path := range []string{"/api/v1/namespaces/n/pods/a", "/openapi/v2", podLogPath} {
+				got := do(t, s, "GET", path, "Range", "bytes=0-10")
+				wantStatus(t, got, http.StatusBadGateway)
+				wantAbsent(t, got, marker)
+			}
+		})
+	}
+}
