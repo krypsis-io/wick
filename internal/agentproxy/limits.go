@@ -75,12 +75,18 @@ type slot struct {
 // hold adds n body bytes to the slot. It returns false, and adds nothing,
 // when the total of all slots would pass the limit.
 func (s *slot) hold(n int64) bool {
-	if s.limiter.bytes.Add(n) > s.limiter.maxBytes {
-		s.limiter.bytes.Add(-n)
-		return false
+	// A failed hold must not add its bytes even for a moment, or a concurrent
+	// hold that fits could see them and fail too.
+	for {
+		cur := s.limiter.bytes.Load()
+		if cur+n > s.limiter.maxBytes {
+			return false
+		}
+		if s.limiter.bytes.CompareAndSwap(cur, cur+n) {
+			s.held.Add(n)
+			return true
+		}
 	}
-	s.held.Add(n)
-	return true
 }
 
 // drop removes n body bytes that hold added.

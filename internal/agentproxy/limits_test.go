@@ -1,6 +1,9 @@
 package agentproxy
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 func TestLimiterSlotsAndBytes(t *testing.T) {
 	l := newLimiter(limits{regular: 2, streams: 1, inFlight: 100})
@@ -42,4 +45,37 @@ func TestLimiterSlotsAndBytes(t *testing.T) {
 	} else if l.acquire(false) != nil {
 		t.Error("a double release freed two slots")
 	}
+}
+
+func TestHoldDoesNotRefuseAFitDuringAFailedHold(t *testing.T) {
+	l := newLimiter(limits{regular: 3, inFlight: 100})
+	base, fits, over := l.acquire(false), l.acquire(false), l.acquire(false)
+	if !base.hold(60) {
+		t.Fatal("bytes under the limit were refused")
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if over.hold(50) {
+					t.Error("a hold over the limit was accepted")
+					return
+				}
+			}
+		}
+	})
+	for i := range 200000 {
+		if !fits.hold(40) {
+			t.Errorf("a hold that fits the limit exactly was refused at try %d", i)
+			break
+		}
+		fits.drop(40)
+	}
+	close(stop)
+	wg.Wait()
 }
