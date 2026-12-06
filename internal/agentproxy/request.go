@@ -164,10 +164,18 @@ func cleanHeaders(h http.Header) {
 // rewriteAccept keeps the application/json media ranges of an Accept header
 // with their parameters and order, and drops all other ranges. It returns
 // application/json when no range is left.
+//
+// The API server splits Accept at every comma and ignores quotes, so this
+// function does the same. A range with a quote or a backslash is dropped: a
+// quoted value can hide a comma, and the API server would then see a second
+// range, such as protobuf, that this function did not check.
 func rewriteAccept(accept string) string {
 	var kept []string
-	for _, r := range splitMediaRanges(accept) {
+	for r := range strings.SplitSeq(accept, ",") {
 		r = strings.TrimSpace(r)
+		if strings.ContainsAny(r, `"\`) {
+			continue
+		}
 		mediaType, _, _ := strings.Cut(r, ";")
 		if strings.EqualFold(strings.TrimSpace(mediaType), "application/json") {
 			kept = append(kept, r)
@@ -177,27 +185,4 @@ func rewriteAccept(accept string) string {
 		return "application/json"
 	}
 	return strings.Join(kept, ",")
-}
-
-// splitMediaRanges splits an Accept header at commas that are outside quoted
-// parameter values.
-func splitMediaRanges(accept string) []string {
-	var ranges []string
-	start, quoted := 0, false
-	for i := 0; i < len(accept); i++ {
-		switch accept[i] {
-		case '\\':
-			if quoted {
-				i++
-			}
-		case '"':
-			quoted = !quoted
-		case ',':
-			if !quoted {
-				ranges = append(ranges, accept[start:i])
-				start = i + 1
-			}
-		}
-	}
-	return append(ranges, accept[start:])
 }
