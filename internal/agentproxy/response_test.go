@@ -1506,3 +1506,55 @@ func TestKeyCacheByteLimit(t *testing.T) {
 		t.Errorf("a key that is not cached was not redacted: %.40s", got)
 	}
 }
+
+// Helm keeps releases in ConfigMaps with its ConfigMap driver. The release is
+// a gzip and base64 payload, so the detector cannot see the values in it. An
+// unfiltered list or watch of ConfigMaps must not return it.
+func TestHelmReleaseConfigMapsMasked(t *testing.T) {
+	payload := b64("H4sI" + randomToken(t) + randomToken(t))
+	plain := randomToken(t)
+	release := func(labels map[string]any, name string) map[string]any {
+		return map[string]any{
+			"metadata":   map[string]any{"name": name, "namespace": "apps", "labels": labels},
+			"data":       map[string]any{"release": payload},
+			"binaryData": map[string]any{"chart": payload},
+		}
+	}
+	other := map[string]any{
+		"metadata": map[string]any{"name": "settings", "namespace": "apps"},
+		"data":     map[string]any{"mode": plain},
+	}
+	list := toJSON(t, map[string]any{
+		"kind": "ConfigMapList", "apiVersion": "v1", "metadata": map[string]any{},
+		"items": []any{
+			release(map[string]any{"owner": "helm", "name": "web"}, "sh.helm.release.v1.web.v3"),
+			release(map[string]any{"OWNER": "TILLER", "NAME": "api"}, "api.v7"),
+			release(nil, "sh.helm.release.v1.db.v1"),
+			other,
+		},
+	})
+	got := do(t, responderSession(t, testResponder(t, false, nil), serveJSON(list)), "GET", "/api/v1/namespaces/apps/configmaps")
+	wantOK(t, got)
+	wantAbsent(t, got, payload)
+	body := decodeBody(t, got.body)
+	for i := range 3 {
+		if v := at(t, body, "items", i, "data", "release"); v != "[REDACTED]" {
+			t.Errorf("items[%d].data.release = %v, want [REDACTED]", i, v)
+		}
+		if v := at(t, body, "items", i, "binaryData", "chart"); v != b64("[REDACTED]") {
+			t.Errorf("items[%d].binaryData.chart = %v, want the base64 placeholder", i, v)
+		}
+	}
+	if v := at(t, body, "items", 3, "data", "mode"); v != plain {
+		t.Errorf("an ordinary ConfigMap changed: data.mode = %v", v)
+	}
+
+	event := toJSON(t, map[string]any{"type": "ADDED", "object": map[string]any{
+		"kind": "ConfigMap", "apiVersion": "v1",
+		"metadata": map[string]any{"name": "sh.helm.release.v1.web.v4", "namespace": "apps", "labels": map[string]any{"owner": "helm"}},
+		"data":     map[string]any{"release": payload},
+	}})
+	got = do(t, responderSession(t, testResponder(t, false, nil), serveJSON(event+"\n")), "GET", "/api/v1/namespaces/apps/configmaps?watch=true")
+	wantOK(t, got)
+	wantAbsent(t, got, payload)
+}
