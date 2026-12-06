@@ -26,9 +26,17 @@ type Request struct {
 	Name        string
 	// Path is the request path. The proxy forwards this same path.
 	Path string
+	// Method is the HTTP method. The API server gives a path with the watch
+	// or proxy prefix that verb for every method, so the verb alone does not
+	// show that a request is a read.
+	Method string
 	// DryRun is true when the query has a dryRun parameter. The API server
 	// runs such a request without saving the result.
 	DryRun bool
+	// LabelSelector and FieldSelector hold every value of the labelSelector
+	// and fieldSelector query parameters.
+	LabelSelector []string
+	FieldSelector []string
 }
 
 var (
@@ -60,7 +68,15 @@ func ParseRequest(method string, u *url.URL) (*Request, error) {
 	if u.RawPath != "" || !strings.HasPrefix(u.Path, "/") {
 		return nil, errPathNotClean
 	}
-	req := &Request{Verb: strings.ToLower(method), Path: u.Path, DryRun: u.Query().Has("dryRun")}
+	query := u.Query()
+	req := &Request{
+		Verb:          strings.ToLower(method),
+		Path:          u.Path,
+		Method:        method,
+		DryRun:        query.Has("dryRun"),
+		LabelSelector: query["labelSelector"],
+		FieldSelector: query["fieldSelector"],
+	}
 	if u.Path == "/" {
 		return req, nil
 	}
@@ -125,7 +141,7 @@ func ParseRequest(method string, u *url.URL) (*Request, error) {
 		req.Verb = prefixVerb
 	case req.Name == "" && verb == "get":
 		req.Verb = "list"
-		if isWatch(u.Query()) {
+		if isWatch(query) {
 			req.Verb = "watch"
 		}
 	case req.Name == "" && verb == "delete":

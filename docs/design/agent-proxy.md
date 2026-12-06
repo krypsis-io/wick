@@ -107,9 +107,26 @@ Code goes in `internal/agentproxy`, with one file for each part: session, reques
 - Read verbs pass: `get`, `list`, `watch`. POST passes only for `selfsubjectaccessreviews`, `selfsubjectrulesreviews` and `selfsubjectreviews`. All other requests return 403. Server-side dry-run also returns 403.
 - Built-in denies apply with or without a policy file: `pods/exec`, `pods/attach`, `pods/portforward`, `*/proxy`, `serviceaccounts/token`, `certificatesigningrequests`.
 - The proxy classifies non-resource paths by path first. Discovery, `/version`, `/healthz` and `/openapi/*` pass to the response stage. The path, not the content type, selects the response handling. `/openapi/v3` and `/healthz` can arrive as `text/plain`, so content type alone would break `kubectl explain`. Other non-resource paths, such as `/metrics`, are denied.
+- The policy is one ordered table of rules. The first rule that matches a request decides. A request that matches no rule is denied. The deny rules for dry-run, the built-in denies and Helm come before every allow rule.
+- A read needs a read verb and a GET or HEAD method. The API server gives a path with the `watch` prefix, such as `/api/v1/watch/pods`, the `watch` verb for every method.
+- The proxy allows non-resource paths by exact match, not by prefix. `/healthz` passes and `/healthz/etcd` does not.
+- Helm release requests are requests for core Secrets or ConfigMaps with a name that starts with `sh.helm.release.v1.` or a label selector with `owner=helm`. The name comes from the path or from a `metadata.name` field selector, as in the API server.
 - When the policy limits namespaces, a cluster-wide list or watch of a namespaced resource returns 403. The proxy does not filter all-namespace responses.
-- The policy file comes from the user config directory, never from the working directory. An agent can edit files in the repository it works in.
+- The proxy has no discovery client, so the policy holds a fixed list of the built-in cluster-scoped resources. A resource that is not in the list counts as namespaced. A cluster-scoped custom resource therefore returns 403 while the policy limits namespaces.
+- While the policy limits namespaces, a list or watch of `namespaces` returns 403, because the response holds the namespaces outside the limit. A get of a permitted namespace passes.
+- The policy file is `~/.config/wick/agent-policy.yaml`, next to the global `config.yaml`. The proxy never reads it from the working directory. An agent can edit files in the repository it works in. A missing file gives the built-in policy. A file that the proxy cannot read or parse stops the session, and so does a file with an unknown key.
 - `wick proxy --explain` prints the effective policy from the same table that the proxy uses.
+
+The policy file has these keys:
+
+```yaml
+namespaces:
+  allow: [payments, staging]   # when set, only these namespaces
+  deny: [kube-system]          # these namespaces are denied, also when allow names them
+redact_ips: false              # turns the ipv4 and ipv6 rules on
+```
+
+Namespace names are exact. The file has no key that removes a built-in deny or allows a write.
 
 ### Configuration in proxy mode
 
