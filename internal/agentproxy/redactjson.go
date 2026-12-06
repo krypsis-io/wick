@@ -22,6 +22,7 @@ var (
 	errNotJSON  = errors.New("the body could not be read as one JSON object")
 	errRedact   = errors.New("the body could not be redacted")
 	errBadEvent = errors.New("a watch event does not have the form of a Kubernetes watch event")
+	errListForm = errors.New("the items of a list or the rows of a Table are not an array")
 )
 
 const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
@@ -71,6 +72,10 @@ type redactor struct {
 	// keys holds the detector result for each object key of one response.
 	// A list repeats the same keys in every item.
 	keys map[string]string
+	// tableNames holds the name columns of the last Table that had column
+	// definitions. In a Table watch, the API server sends the column
+	// definitions in the first event only.
+	tableNames []int
 }
 
 // forResponse returns a redactor with its own key cache. One response, or
@@ -237,6 +242,9 @@ func (p *protector) object(v any, path []any, secret bool) {
 	if secret {
 		p.maskSecret(obj, path)
 	}
+	if kind, _ := obj["kind"].(string); secret || kind == "SecretList" {
+		p.maskItems(obj, path)
+	}
 	p.keep(obj, "kind", path)
 	p.keep(obj, "apiVersion", path)
 	md, ok := obj["metadata"].(map[string]any)
@@ -282,6 +290,28 @@ func (p *protector) maskSecret(obj map[string]any, path []any) {
 	annotations, _ := md["annotations"].(map[string]any)
 	if s, ok := annotations[lastAppliedAnnotation].(string); ok && s != "" {
 		annotations[lastAppliedAnnotation] = p.red.maskLastApplied(s)
+	}
+}
+
+// maskItems applies the Secret rule to everything under the items field of
+// obj, at every depth. The items of a list response do not come here: body
+// handles them one at a time. This covers a list inside another value, such
+// as a list in a list item or in a watch event. An items field that is not an
+// array is replaced as a whole.
+func (p *protector) maskItems(obj map[string]any, path []any) {
+	switch items := obj["items"].(type) {
+	case nil:
+	case []any:
+		for i, item := range items {
+			if m, ok := item.(map[string]any); ok {
+				itemPath := join(path, "items", i)
+				p.maskSecret(m, itemPath)
+				p.maskItems(m, itemPath)
+			}
+		}
+	default:
+		p.restores = append(p.restores, restore{path: join(path, "items"), value: p.red.mask(items, false)})
+		obj["items"] = ""
 	}
 }
 
@@ -418,10 +448,14 @@ func (r *redactor) body(raw map[string]json.RawMessage, secret, collection bool)
 		}
 	}
 	var parts []json.RawMessage
-	if field != "" && json.Unmarshal(raw[field], &parts) == nil && parts != nil {
-		delete(raw, field)
-	} else {
+	if rawParts, ok := raw[field]; field == "" || !ok || bytes.Equal(bytes.TrimSpace(rawParts), []byte("null")) {
 		field = ""
+	} else if json.Unmarshal(rawParts, &parts) != nil {
+		// The rules for list items and Table rows cannot apply to a value
+		// that is not an array, so the body does not pass.
+		return nil, errListForm
+	} else {
+		delete(raw, field)
 	}
 
 	obj := make(map[string]any, len(raw))
@@ -434,6 +468,11 @@ func (r *redactor) body(raw map[string]json.RawMessage, secret, collection bool)
 		delete(raw, key)
 	}
 	names := nameColumns(obj)
+	if columns, _ := obj["columnDefinitions"].([]any); len(columns) > 0 {
+		r.tableNames = names
+	} else if field == "rows" {
+		names = r.tableNames
+	}
 	out, err := r.unit(obj, func(p *protector) { p.object(obj, nil, secret) })
 	if err != nil {
 		return nil, err

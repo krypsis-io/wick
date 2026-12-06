@@ -198,3 +198,33 @@ func TestWatchEventLimit(t *testing.T) {
 		}
 	})
 }
+
+// In a Table watch, the API server sends the column definitions in the first
+// event only. The name cell of every later event is still an identity field.
+func TestWatchTableKeepsNameCell(t *testing.T) {
+	key := randomAWSKeyID(t)
+	row := func(name, note string) string {
+		return `"rows":[{"cells":["` + note + `","` + name + `"],"object":{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"` + name + `"}}}]`
+	}
+	table := `{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{"resourceVersion":"` + phoneShaped + `"},`
+	events := []string{
+		`{"type":"ADDED","object":` + table + `"columnDefinitions":[{"name":"Note"},{"name":"Name"}],` + row(ipShaped, key) + `}}`,
+		`{"type":"MODIFIED","object":` + table + `"columnDefinitions":null,` + row(ipShaped, key) + `}}`,
+		`{"type":"ADDED","object":` + table + `"columnDefinitions":[],` + row(phoneShaped, ipShaped) + `}}`,
+		`{"type":"DELETED","object":` + table + row(ipShaped, phoneShaped) + `}}`,
+	}
+	s := responderSession(t, testResponder(t, true, nil), serveJSON(strings.Join(events, "\n")+"\n"))
+	got := do(t, s, "GET", "/api/v1/pods?watch=true")
+	wantOK(t, got)
+	wantAbsent(t, got, key)
+	lines := strings.Split(strings.TrimSuffix(got.body, "\n"), "\n")
+	if len(lines) != len(events) {
+		t.Fatalf("the stream has %d lines, want %d: %s", len(lines), len(events), got.body)
+	}
+	for i, name := range []string{ipShaped, ipShaped, phoneShaped, ipShaped} {
+		cells := at(t, decodeBody(t, lines[i]), "object", "rows", 0, "cells").([]any)
+		if cells[0] != "[REDACTED]" || cells[1] != name {
+			t.Errorf("event %d cells = %v, want [[REDACTED] %s]", i, cells, name)
+		}
+	}
+}

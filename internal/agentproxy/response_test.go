@@ -318,6 +318,54 @@ func TestSecretKindSources(t *testing.T) {
 		})
 	}
 
+	nested := map[string]any{
+		"a list in a list item":                  map[string]any{"kind": "List", "items": []any{map[string]any{"kind": "SecretList", "items": []any{secret}}}},
+		"items that are not an array in an item": map[string]any{"kind": "List", "items": []any{map[string]any{"kind": "SecretList", "items": map[string]any{"a": secret}}}},
+		"a list in a list item of a SecretList":  map[string]any{"kind": "SecretList", "items": []any{map[string]any{"items": []any{map[string]any{"items": []any{secret}}}}}},
+	}
+	for name, body := range nested {
+		t.Run(name, func(t *testing.T) {
+			got := do(t, responderSession(t, testResponder(t, false, nil), serveJSON(toJSON(t, body))), "GET", "/api/v1/configmaps")
+			wantOK(t, got)
+			wantAbsent(t, got, value)
+			wantAbsent(t, got, b64(value))
+			if !strings.Contains(got.body, "[REDACTED]") && !strings.Contains(got.body, b64("[REDACTED]")) {
+				t.Errorf("the body has no placeholder: %s", got.body)
+			}
+		})
+	}
+
+	// The rules for items and rows need an array. Any other form gives 502.
+	notArray := []struct {
+		name, path string
+		body       any
+	}{
+		{"items is an object on a secrets path", "/api/v1/namespaces/n/secrets", map[string]any{"kind": "SecretList", "items": map[string]any{"a": secret}}},
+		{"items is an object in a SecretList on another path", "/api/v1/configmaps", map[string]any{"kind": "SecretList", "items": map[string]any{"a": secret}}},
+		{"items is a string on a secrets path", "/api/v1/secrets", map[string]any{"items": b64(value)}},
+		{"rows is an object on a secrets path", "/api/v1/namespaces/n/secrets", map[string]any{
+			"kind": "Table", "apiVersion": "meta.k8s.io/v1", "rows": map[string]any{"a": map[string]any{"object": secret}},
+		}},
+	}
+	for _, c := range notArray {
+		t.Run(c.name, func(t *testing.T) {
+			got := do(t, responderSession(t, testResponder(t, false, nil), serveJSON(toJSON(t, c.body))), "GET", c.path)
+			if got.code != http.StatusBadGateway {
+				t.Errorf("status code = %d, want 502", got.code)
+			}
+			wantAbsent(t, got, value)
+			wantAbsent(t, got, b64(value))
+		})
+	}
+
+	t.Run("items is null", func(t *testing.T) {
+		got := do(t, responderSession(t, testResponder(t, false, nil), serveJSON(`{"kind":"SecretList","apiVersion":"v1","metadata":{},"items":null}`)), "GET", "/api/v1/secrets")
+		wantOK(t, got)
+		if items, ok := decodeBody(t, got.body)["items"]; !ok || items != nil {
+			t.Errorf("body = %s", got.body)
+		}
+	})
+
 	t.Run("a ConfigMap keeps its data", func(t *testing.T) {
 		s := responderSession(t, testResponder(t, false, nil), serveJSON(toJSON(t, withKind("ConfigMap"))))
 		got := do(t, s, "GET", "/api/v1/namespaces/n/configmaps/a")
