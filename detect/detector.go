@@ -4,7 +4,9 @@ package detect
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 )
 
 // Detector orchestrates secret, PII, and custom pattern detection.
@@ -15,13 +17,20 @@ type Detector struct {
 	disabled       map[string]bool
 }
 
+// embeddedRules parses and compiles the embedded rules once per process.
+// Compiled rules are read-only after loading, so detectors share them.
+var embeddedRules = sync.OnceValues(LoadSecretRules)
+
 // New creates a Detector with the embedded Gitleaks patterns and built-in PII rules.
+// The embedded rules are compiled on the first call and reused after that.
 func New() (*Detector, error) {
-	rules, err := LoadSecretRules()
+	rules, err := embeddedRules()
 	if err != nil {
 		return nil, err
 	}
-	return &Detector{secretRules: rules}, nil
+	// DisableRules filters the slice in place, so each detector needs its own
+	// copy of the slice. The rules in it stay shared.
+	return &Detector{secretRules: slices.Clone(rules)}, nil
 }
 
 // AddRulesFile loads additional secret rules from a Gitleaks-compatible TOML
