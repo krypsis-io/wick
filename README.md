@@ -146,7 +146,7 @@ The agent policy is in `~/.config/wick/agent-policy.yaml`. The proxy does not re
 
 ### kubectl plugin
 
-Homebrew and the install script also install `kubectl-wick`, so `kubectl wick run` and `kubectl wick proxy` work. The [krew](https://krew.sigs.k8s.io/) index is not published yet. When it is, install with:
+Homebrew and the install script also install `kubectl-wick`, so `kubectl wick run` and `kubectl wick proxy` work. To install with [krew](https://krew.sigs.k8s.io/):
 
 ```bash
 kubectl krew index add krypsis https://github.com/krypsis-io/krew-index
