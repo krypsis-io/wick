@@ -669,7 +669,8 @@ func TestLogStreamDisconnect(t *testing.T) {
 	// effect. No line of the key may arrive.
 	out := strings.TrimPrefix(string(got[:n]), "starting\n")
 	wantNoLine(t, out, keyLines)
-	if out != "" && out != incompleteKeyMarker+"\n" {
+	// One Read can return only part of the marker.
+	if !strings.HasPrefix(incompleteKeyMarker+"\n", out) {
 		t.Errorf("the agent got %q after the first line", out)
 	}
 }
