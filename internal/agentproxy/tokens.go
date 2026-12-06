@@ -91,7 +91,26 @@ func newTokens(opts TokenOptions, maxEntries int, maxBytes int64) (*Tokens, erro
 	if err != nil {
 		return nil, fmt.Errorf("agentproxy: %w", err)
 	}
-	for _, e := range tm.Entries() {
+	entries := tm.Entries()
+	if len(entries) > maxEntries {
+		return nil, fmt.Errorf("agentproxy: the token file has %d entries, more than the limit of %d", len(entries), maxEntries)
+	}
+	for _, e := range entries {
+		tag := strings.ToUpper(e.RuleID)
+		n := tokenNumber(e.Replacement, tag)
+		if n <= 0 || e.Replacement != token(tag, n) {
+			return nil, errors.New("agentproxy: the token file has a replacement that is not a token of its rule")
+		}
+		if _, ok := t.byValue[e.Original]; ok {
+			return nil, errors.New("agentproxy: the token file has two entries for one value")
+		}
+		if t.used[e.Replacement] {
+			return nil, errors.New("agentproxy: the token file has two entries for one token")
+		}
+		t.bytes += entryBytes(e.Original, e.Replacement)
+		if t.bytes > maxBytes {
+			return nil, fmt.Errorf("agentproxy: the token file holds more than the limit of %d bytes", maxBytes)
+		}
 		t.byValue[e.Original] = &redact.TokenEntry{
 			Original:    e.Original,
 			Replacement: e.Replacement,
@@ -100,14 +119,12 @@ func newTokens(opts TokenOptions, maxEntries int, maxBytes int64) (*Tokens, erro
 			Count:       e.Count,
 		}
 		t.used[e.Replacement] = true
-		t.bytes += entryBytes(e.Original, e.Replacement)
-		tag := strings.ToUpper(e.RuleID)
-		if n := tokenNumber(e.Replacement, tag); n > t.counter[tag] {
-			t.counter[tag] = n
-		}
+		t.counter[tag] = max(t.counter[tag], n)
 	}
 	return t, nil
 }
+
+func token(tag string, n int) string { return "[" + tag + "-" + strconv.Itoa(n) + "]" }
 
 func entryBytes(value, token string) int64 { return int64(len(value) + len(token)) }
 
@@ -136,26 +153,29 @@ func (t *Tokens) Replace(value string, finding detect.Finding) string {
 
 	tag := strings.ToUpper(finding.RuleID)
 	n := t.counter[tag]
-	var token string
-	for token == "" || t.used[token] {
+	var tok string
+	for tok == "" || t.used[tok] {
 		n++
-		token = "[" + tag + "-" + strconv.Itoa(n) + "]"
+		tok = token(tag, n)
 	}
-	size := entryBytes(value, token)
+	size := entryBytes(value, tok)
 	if len(t.byValue) >= t.maxEntries || t.bytes+size > t.maxBytes {
 		return redact.Redacted.Replace(value, finding)
 	}
 	t.counter[tag] = n
-	t.used[token] = true
+	t.used[tok] = true
 	t.bytes += size
+	// The value is often a substring of a whole line or body. A clone keeps
+	// only the value in memory.
+	value = strings.Clone(value)
 	t.byValue[value] = &redact.TokenEntry{
 		Original:    value,
-		Replacement: token,
-		Category:    finding.Category,
-		RuleID:      finding.RuleID,
+		Replacement: tok,
+		Category:    strings.Clone(finding.Category),
+		RuleID:      strings.Clone(finding.RuleID),
 		Count:       1,
 	}
-	return token
+	return tok
 }
 
 // Save writes the token map to the token file, encrypted with its key. Without

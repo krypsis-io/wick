@@ -1,18 +1,23 @@
 package agentproxy
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"unsafe"
 
 	"github.com/krypsis-io/wick"
 	"github.com/krypsis-io/wick/detect"
@@ -342,5 +347,139 @@ func TestTokensSaveFileNeedsAKey(t *testing.T) {
 				t.Error("NewTokens accepted a token file without a usable key")
 			}
 		})
+	}
+}
+
+func TestTokensKeepNoSourceText(t *testing.T) {
+	tokens := testTokens(t, maxTokenEntries, maxTokenBytes)
+	value := randomToken(t)
+	line := "before " + value + " after"
+	tokens.Replace(line[7:7+len(value)], testFinding(value))
+	tokens.mu.Lock()
+	e := tokens.byValue[value]
+	tokens.mu.Unlock()
+	start := unsafe.StringData(line)
+	stored := unsafe.StringData(e.Original)
+	if uintptr(unsafe.Pointer(stored)) >= uintptr(unsafe.Pointer(start)) && uintptr(unsafe.Pointer(stored)) < uintptr(unsafe.Pointer(start))+uintptr(len(line)) {
+		t.Error("the token map keeps the memory of the source line")
+	}
+}
+
+// A Secret data value is base64. The token belongs to the decoded value, so
+// that the same value in a pod log gets the same token.
+func TestTokensSecretDataMatchesPodLog(t *testing.T) {
+	key := randomAWSKeyID(t)
+	applied := `{"kind":"Secret","apiVersion":"v1","data":{"k":"` + b64(key) + `"}}`
+	secretBody := toJSON(t, map[string]any{
+		"kind":       "Secret",
+		"apiVersion": "v1",
+		"metadata": map[string]any{
+			"name":        "s",
+			"annotations": map[string]any{"kubectl.kubernetes.io/last-applied-configuration": applied},
+		},
+		"data": map[string]any{"k": b64(key)},
+	})
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/log") {
+			serve("text/plain", "line "+key+"\n")(w, r)
+			return
+		}
+		serveJSON(secretBody)(w, r)
+	}
+	s := tokenSession(t, testTokens(t, maxTokenEntries, maxTokenBytes), http.HandlerFunc(handler))
+
+	secret := do(t, s, "GET", "/api/v1/namespaces/default/secrets/s")
+	wantOK(t, secret)
+	wantAbsent(t, secret, key)
+	wantAbsent(t, secret, b64(key))
+	data, ok := at(t, decodeBody(t, secret.body), "data", "k").(string)
+	if !ok {
+		t.Fatalf("the Secret has no data value: %s", secret.body)
+	}
+	placeholder, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		t.Fatalf("the data value is not base64: %s", data)
+	}
+	if !tokenPattern.Match(placeholder) {
+		t.Fatalf("the data value is not a token: %s", placeholder)
+	}
+
+	gotApplied, _ := at(t, decodeBody(t, secret.body), "metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration").(string)
+	if !strings.Contains(gotApplied, string(placeholder)) {
+		t.Errorf("the last-applied annotation does not hold the token %s: %s", placeholder, gotApplied)
+	}
+
+	log := do(t, s, "GET", "/api/v1/namespaces/default/pods/p/log")
+	wantOK(t, log)
+	wantAbsent(t, log, key)
+	if want := "line " + string(placeholder) + "\n"; log.body != want {
+		t.Errorf("the log = %q, want %q", log.body, want)
+	}
+}
+
+// writeTokenFile writes a token file with the JSON body that SaveTokenMap
+// encrypts, so that a test can write entries that SaveTokenMap cannot.
+func writeTokenFile(t *testing.T, key []byte, body string) string {
+	t.Helper()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "tokens.enc")
+	if err := os.WriteFile(path, gcm.Seal(nonce, nonce, []byte(body), nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTokensRejectBadTokenFile(t *testing.T) {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	entry := func(token, original string) string {
+		return `"` + token + `":{"original":"` + original + `","replacement":"` + token + `","category":"secret","rule_id":"rule","count":1}`
+	}
+	cases := []struct {
+		name       string
+		body       string
+		maxEntries int
+		maxBytes   int64
+	}{
+		{"other tag", "{" + entry("[OTHER-1]", "a") + "}", 10, 1000},
+		{"leading zero", "{" + entry("[RULE-01]", "a") + "}", 10, 1000},
+		{"no number", "{" + entry("[RULE-]", "a") + "}", 10, 1000},
+		{"plain text", "{" + entry("REDACTED", "a") + "}", 10, 1000},
+		{"one value twice", "{" + entry("[RULE-1]", "a") + "," + entry("[RULE-2]", "a") + "}", 10, 1000},
+		{"one token twice", `{"[RULE-1]":{"original":"a","replacement":"[RULE-1]","rule_id":"rule"},"[RULE-2]":{"original":"b","replacement":"[RULE-1]","rule_id":"rule"}}`, 10, 1000},
+		{"null entry", `{"[RULE-1]":null}`, 10, 1000},
+		{"entry limit", "{" + entry("[RULE-1]", "a") + "," + entry("[RULE-2]", "b") + "}", 1, 1000},
+		{"byte limit", "{" + entry("[RULE-1]", "aaaa") + "," + entry("[RULE-2]", "bbbb") + "}", 10, 20},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTokenFile(t, key, tc.body)
+			opts := TokenOptions{SaveFile: path, Key: func() ([]byte, error) { return key, nil }}
+			if _, err := newTokens(opts, tc.maxEntries, tc.maxBytes); err == nil {
+				t.Error("newTokens accepted the token file")
+			}
+		})
+	}
+	// The same checks accept a good file.
+	path := writeTokenFile(t, key, "{"+entry("[RULE-1]", "aaaa")+","+entry("[RULE-2]", "bbbb")+"}")
+	tokens, err := newTokens(TokenOptions{SaveFile: path, Key: func() ([]byte, error) { return key, nil }}, 2, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tokens.Replace("aaaa", testFinding("aaaa")); got != "[RULE-1]" {
+		t.Errorf("a loaded value = %q, want [RULE-1]", got)
 	}
 }

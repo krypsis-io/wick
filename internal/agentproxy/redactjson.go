@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/krypsis-io/wick/detect"
 	"github.com/krypsis-io/wick/format"
@@ -350,7 +351,11 @@ func (p *protector) maskSecret(obj map[string]any, path []any) {
 				if value == nil || value == "" {
 					continue
 				}
-				p.restores = append(p.restores, restore{path: join(path, field, key), value: p.red.mask(value, encode)})
+				masked := p.red.mask(value, false)
+				if encode {
+					masked = p.red.maskData(value)
+				}
+				p.restores = append(p.restores, restore{path: join(path, field, key), value: masked})
 				payload[key] = ""
 			}
 		default:
@@ -409,6 +414,27 @@ func (r *redactor) mask(v any, encode bool) string {
 	return out
 }
 
+// maskData returns the base64 placeholder for one value of the data field
+// of a Secret. The detector finds the decoded form of a value in other text,
+// such as a log line, so the decoded form gets the token.
+func (r *redactor) maskData(v any) string {
+	return r.mask(decodeData(v), true)
+}
+
+// decodeData returns the decoded form of a base64 Secret data value. A value
+// that is not base64 of UTF-8 text stays as it is.
+func decodeData(v any) any {
+	s, ok := v.(string)
+	if !ok {
+		return v
+	}
+	raw, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(raw) == 0 || !utf8.Valid(raw) {
+		return v
+	}
+	return string(raw)
+}
+
 // maskLastApplied replaces the Secret values in the last-applied annotation
 // of a Secret. An annotation that is not a JSON object is replaced as a whole.
 func (r *redactor) maskLastApplied(annotation string) string {
@@ -422,9 +448,13 @@ func (r *redactor) maskLastApplied(annotation string) string {
 		case nil:
 		case map[string]any:
 			for key, value := range payload {
-				if value != nil && value != "" {
-					payload[key] = r.mask(value, false)
+				if value == nil || value == "" {
+					continue
 				}
+				if field == "data" {
+					value = decodeData(value)
+				}
+				payload[key] = r.mask(value, false)
 			}
 		default:
 			obj[field] = r.mask(payload, false)
