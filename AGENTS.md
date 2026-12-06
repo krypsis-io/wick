@@ -23,6 +23,7 @@ make e2e     # go test -tags e2e ./test/e2e
 - Run `make test` and `make lint` before each commit. CI also runs tests on Linux, macOS and Windows, plus govulncheck, Trivy and Semgrep.
 - Build a fresh binary for tests that run `wick`. The `./wick` file in the repository root can be out of date.
 - Code that uses Unix process groups or signals must build on Windows. Use build tags.
+- Do not commit a realistic credential literal, even a fake one. Secret scanners cannot tell it from a leak. When a test needs a realistic value, generate it when the test runs. When the format is enough, use an existing fixture such as `AKIAZ5GMHYJKLMNOPQRS` or a documented example value such as `AKIAIOSFODNN7EXAMPLE`.
 
 ## Layout
 

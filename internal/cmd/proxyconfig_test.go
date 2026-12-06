@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -44,8 +45,8 @@ func proxyRedact(t *testing.T, global, project string, opts config.ProxyOptions,
 }
 
 func TestProxyConfigRepositoryAllowlistAndReplacementDoNotChangeOutput(t *testing.T) {
+	awsKey := randomAWSKeyID(t)
 	const (
-		awsKey = "AKIAQ3EGRFT7ZLXW5N2P"
 		email  = "dana@corp.example"
 		ticket = "ACME-4821"
 	)
@@ -125,4 +126,20 @@ func writeTestFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// randomAWSKeyID returns a new AWS access key ID for each run. A fixed
+// realistic key in the source looks like a leaked credential to secret
+// scanners.
+func randomAWSKeyID(t *testing.T) string {
+	t.Helper()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return "AKIA" + string(b)
 }
