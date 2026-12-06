@@ -44,6 +44,10 @@ func readOnly(r *agentproxy.Request) agentproxy.Decision {
 type proxy struct {
 	kubeconfig string
 	cacheDir   string
+	context    string
+	// fromEnv makes kubectl read the kubeconfig and the cache directory from
+	// KUBECONFIG and KUBECACHEDIR only, as an agent under wick run does.
+	fromEnv bool
 }
 
 func startProxy(t *testing.T) *proxy {
@@ -89,18 +93,27 @@ func startProxy(t *testing.T) *proxy {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	p := &proxy{kubeconfig: filepath.Join(dir, "kubeconfig"), cacheDir: filepath.Join(dir, "cache")}
+	p := &proxy{kubeconfig: filepath.Join(dir, "kubeconfig"), cacheDir: filepath.Join(dir, "cache"), context: "wick-proxy"}
 	if err := os.WriteFile(p.kubeconfig, derived, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p
 }
 
+// command returns a kubectl command that reaches the cluster through the
+// proxy only.
+func (p *proxy) command(args ...string) *exec.Cmd {
+	if !p.fromEnv {
+		args = append([]string{"--kubeconfig", p.kubeconfig, "--context", p.context, "--cache-dir", p.cacheDir}, args...)
+	}
+	cmd := exec.Command("kubectl", args...)
+	cmd.Env = append(os.Environ(), "HOME="+env.home, "KUBECONFIG="+p.kubeconfig, "KUBECACHEDIR="+p.cacheDir)
+	return cmd
+}
+
 // kubectl runs through the proxy only. It returns stdout and stderr.
 func (p *proxy) kubectl(args ...string) (stdout, stderr string, err error) {
-	args = append([]string{"--kubeconfig", p.kubeconfig, "--context", "wick-proxy", "--cache-dir", p.cacheDir}, args...)
-	cmd := exec.Command("kubectl", args...)
-	cmd.Env = append(os.Environ(), "KUBECONFIG="+p.kubeconfig)
+	cmd := p.command(args...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
