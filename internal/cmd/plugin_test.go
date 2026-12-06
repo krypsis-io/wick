@@ -76,7 +76,7 @@ func flagNames(c *cobra.Command) []string {
 
 func TestUsePluginName_Help(t *testing.T) {
 	savePluginState(t)
-	commands := []*cobra.Command{rootCmd, runCmd, proxyCmd, versionCmd}
+	commands := []*cobra.Command{rootCmd, runCmd, proxyCmd, versionCmd, hookCmd, hookClaudeCodeCmd, hookInstallCmd}
 	flagsBefore := map[*cobra.Command][]string{}
 	namesBefore := map[*cobra.Command]string{}
 	for _, c := range commands {
@@ -106,6 +106,12 @@ func TestUsePluginName_Help(t *testing.T) {
 			"kubectl wick proxy --explain prints",
 		},
 		versionCmd: {"  kubectl wick version"},
+		hookCmd: {
+			"  kubectl wick hook install       print",
+			"  kubectl wick hook claude-code   run",
+		},
+		hookClaudeCodeCmd: {"Usage:\n  kubectl wick hook claude-code", "  kubectl wick hook install"},
+		hookInstallCmd:    {"Usage:\n  kubectl wick hook install"},
 	}
 	for c, lines := range want {
 		help := helpText(t, c)
