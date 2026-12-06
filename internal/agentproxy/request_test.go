@@ -72,6 +72,9 @@ func TestParseRequest(t *testing.T) {
 		{"HEAD", "/api/v1/namespaces/payments/pods/web", Request{Verb: "get", IsResource: true, Version: "v1", Namespace: "payments", Resource: "pods", Name: "web"}},
 		{"GET", "/api/v1/proxy/nodes/n1/metrics", Request{Verb: "proxy", IsResource: true, Version: "v1", Resource: "nodes", Name: "n1"}},
 		{"POST", "/api/v1/proxy/namespaces/payments/services/web/admin", Request{Verb: "proxy", IsResource: true, Version: "v1", Namespace: "payments", Resource: "services", Name: "web"}},
+		{"POST", "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews?dryRun=All", Request{Verb: "create", IsResource: true, Group: "authorization.k8s.io", Version: "v1", Resource: "selfsubjectaccessreviews", DryRun: true}},
+		{"POST", "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", Request{Verb: "create", IsResource: true, Group: "authorization.k8s.io", Version: "v1", Resource: "selfsubjectaccessreviews"}},
+		{"PATCH", "/api/v1/namespaces/payments/pods/web?dryRun=", Request{Verb: "patch", IsResource: true, Version: "v1", Namespace: "payments", Resource: "pods", Name: "web", DryRun: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.target, func(t *testing.T) {

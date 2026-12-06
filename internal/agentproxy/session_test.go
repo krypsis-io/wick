@@ -602,6 +602,73 @@ func TestDeadUpstream(t *testing.T) {
 	}
 }
 
+// A plain transport has no network mark, so a dial failure must not look
+// like a credential failure.
+func TestDeadUpstreamPlainTransport(t *testing.T) {
+	srv := httptest.NewTLSServer(&recorder{})
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := srv.Client().Transport
+	srv.Close()
+	s := startSession(t, Config{Upstream: &Upstream{Transport: transport, URL: u}})
+
+	st := wantStatus(t, do(t, s, "GET", "/api/v1/pods"), http.StatusBadGateway)
+	if strings.Contains(st.Message, "login") {
+		t.Errorf("message = %q", st.Message)
+	}
+}
+
+// staleTransport returns a response that refers to an earlier request.
+type staleTransport struct {
+	next  http.RoundTripper
+	stale *http.Request
+}
+
+func (s staleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.next.RoundTrip(r)
+	if resp != nil {
+		resp.Request = s.stale
+	}
+	return resp, err
+}
+
+// The response stage must see the request that the session sent, even when
+// the transport sets another request on the response.
+func TestResponseBoundToRequest(t *testing.T) {
+	srv := httptest.NewTLSServer(&recorder{})
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := http.NewRequest("GET", srv.URL+"/api/v1/namespaces/payments/configmaps", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var seen []string
+	response := func(r *Request, _ *http.Response) error {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, r.Resource)
+		return nil
+	}
+	s := startSession(t, Config{
+		Upstream: &Upstream{Transport: staleTransport{next: srv.Client().Transport, stale: stale}, URL: u},
+		Response: response,
+	})
+	if got := do(t, s, "GET", "/api/v1/namespaces/payments/secrets"); got.code != http.StatusOK {
+		t.Fatalf("status code = %d, want 200; body: %s", got.code, got.body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || seen[0] != "secrets" {
+		t.Errorf("the response stage saw %q, want [secrets]", seen)
+	}
+}
+
 type failingTransport struct{ err error }
 
 func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }

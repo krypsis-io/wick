@@ -216,7 +216,7 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	accept := rewriteAccept(strings.Join(r.Header.Values("Accept"), ","))
 	cleanHeaders(r.Header)
 
-	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), flowKey{}, &flow{request: req, accept: accept}))
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), flowKey{}, &flow{request: req, accept: accept, marked: s.cfg.Upstream.marked}))
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
@@ -284,13 +284,15 @@ func (s *Session) modifyResponse(resp *http.Response) error {
 // sessionTransport wraps every upstream transport that the session uses.
 // The reverse proxy forwards 1xx responses, such as 103 Early Hints, through
 // a client trace, so their headers would reach the agent before the response
-// stage. Without the trace, the transport drops them. The wrapper also makes
-// sure that the response carries its request, which the response stage reads.
+// stage. Without the trace, the transport drops them. The wrapper also sets
+// the request of each response to the request that the session sent.
 type sessionTransport struct{ next http.RoundTripper }
 
 func (t sessionTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(r.WithContext(noTrace{r.Context()}))
-	if resp != nil && resp.Request == nil {
+	if resp != nil {
+		// The response stage reads the request state from resp.Request, so it
+		// must be this request, even when the transport set another one.
 		resp.Request = r
 	}
 	return resp, err

@@ -26,6 +26,9 @@ type Request struct {
 	Name        string
 	// Path is the request path. The proxy forwards this same path.
 	Path string
+	// DryRun is true when the query has a dryRun parameter. The API server
+	// runs such a request without saving the result.
+	DryRun bool
 }
 
 var (
@@ -57,7 +60,7 @@ func ParseRequest(method string, u *url.URL) (*Request, error) {
 	if u.RawPath != "" || !strings.HasPrefix(u.Path, "/") {
 		return nil, errPathNotClean
 	}
-	req := &Request{Verb: strings.ToLower(method), Path: u.Path}
+	req := &Request{Verb: strings.ToLower(method), Path: u.Path, DryRun: u.Query().Has("dryRun")}
 	if u.Path == "/" {
 		return req, nil
 	}

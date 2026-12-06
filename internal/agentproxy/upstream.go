@@ -33,6 +33,9 @@ type Upstream struct {
 	// Context and Cluster are the kubeconfig names in use.
 	Context string
 	Cluster string
+	// marked is true when Transport has the network mark inside its
+	// credential wrappers, as the transport from NewUpstream does.
+	marked bool
 }
 
 // NewUpstream loads the kubeconfig and builds the transport. It does not
@@ -87,7 +90,7 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 		return nil, fmt.Errorf("build the upstream transport: %w", err)
 	}
 
-	up := &Upstream{Transport: roundTripper, URL: serverURL}
+	up := &Upstream{Transport: roundTripper, URL: serverURL, marked: true}
 	if raw, err := clientConfig.RawConfig(); err == nil {
 		up.Context = opts.Context
 		if up.Context == "" {
@@ -105,6 +108,8 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 // request context.
 type flow struct {
 	request *Request
+	// marked is true when the upstream transport sets reachedNetwork.
+	marked bool
 	// accept is the rewritten Accept header for the upstream request.
 	accept string
 	// reachedNetwork is true when the request passed every credential
@@ -166,7 +171,7 @@ func upstreamErrorStatus(r *http.Request, err error, redact func(string) string)
 		return http.StatusBadGateway, "", "wick: the upstream API server is unreachable: " + redact(err.Error())
 	case errors.As(err, &response):
 		return http.StatusBadGateway, "", "wick: the upstream response was not accepted: " + redact(err.Error())
-	case f != nil && !f.reachedNetwork.Load():
+	case f != nil && f.marked && !f.reachedNetwork.Load():
 		// The request stopped in a credential wrapper, before the network.
 		return http.StatusUnauthorized, "Unauthorized", loginFailedMessage
 	default:
