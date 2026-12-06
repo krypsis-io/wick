@@ -356,6 +356,7 @@ var clusterScoped = map[string]bool{
 	"flowcontrol.apiserver.k8s.io/flowschemas":                       true,
 	"flowcontrol.apiserver.k8s.io/prioritylevelconfigurations":       true,
 	"resource.k8s.io/deviceclasses":                                  true,
+	"resource.k8s.io/devicetaintrules":                               true,
 	"resource.k8s.io/resourceslices":                                 true,
 	"certificates.k8s.io/clustertrustbundles":                        true,
 	"metrics.k8s.io/nodes":                                           true,
