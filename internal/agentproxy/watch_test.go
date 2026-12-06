@@ -140,7 +140,8 @@ func TestWatchBadEventEndsStream(t *testing.T) {
 }
 
 func TestWatchEventLimit(t *testing.T) {
-	const limit = 64 << 10
+	// A small limit keeps the detector work low under the race detector.
+	const limit = 16 << 10
 	marker := randomToken(t)
 	small := func(l *limits) { l.event = limit }
 	sized := func(size int) string {
