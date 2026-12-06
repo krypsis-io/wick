@@ -46,7 +46,17 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 	overrides := &clientcmd.ConfigOverrides{CurrentContext: opts.Context}
 	overrides.Context.Cluster = opts.Cluster
 	overrides.Context.AuthInfo = opts.User
-	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, overrides)
+	// The deferred loading config falls back to the in-cluster service
+	// account when it finds no kubeconfig. The proxy must use only the
+	// identity that the user named, so it loads the kubeconfig directly.
+	raw, err := rules.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load kubeconfig: %w", err)
+	}
+	if len(raw.Contexts) == 0 {
+		return nil, errors.New("load kubeconfig: no kubeconfig with a context was found")
+	}
+	clientConfig := clientcmd.NewNonInteractiveClientConfig(*raw, opts.Context, overrides, rules)
 
 	restConfig, err := clientConfig.ClientConfig()
 	if err != nil {

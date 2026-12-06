@@ -1064,3 +1064,24 @@ func TestSessionCloseWithStalledExecPlugin(t *testing.T) {
 		t.Error("Close returned no error while a request was still running")
 	}
 }
+
+// With no kubeconfig file, client-go's deferred loader would use the
+// in-cluster service account. The proxy must fail instead of switching to an
+// identity that the user did not name.
+func TestNewUpstreamNoKubeconfigNoInClusterFallback(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("KUBECONFIG", filepath.Join(dir, "missing"))
+	t.Setenv("KUBERNETES_SERVICE_HOST", "127.0.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "6443")
+
+	// On a machine without a service account token the in-cluster path also
+	// fails, so the test checks that the error comes from the kubeconfig check.
+	_, err := NewUpstream(UpstreamOptions{})
+	if err == nil || !strings.Contains(err.Error(), "no kubeconfig with a context") {
+		t.Fatalf("NewUpstream error = %v, want the missing kubeconfig error", err)
+	}
+	if _, err := NewUpstream(UpstreamOptions{Kubeconfig: filepath.Join(dir, "also-missing")}); err == nil {
+		t.Fatal("NewUpstream returned no error for a missing kubeconfig path")
+	}
+}
