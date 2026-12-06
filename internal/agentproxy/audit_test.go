@@ -183,6 +183,11 @@ func TestRecordWatchBeforeClose(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// Close returns after the record of every request, so the event is
+	// already there.
+	if n := log.len(); n != 1 {
+		t.Fatalf("the session recorded %d events when Close returned, want 1", n)
+	}
 	if ev := log.last(t); ev.Verb != "watch" || ev.Status != http.StatusOK {
 		t.Errorf("event = %+v", ev)
 	}
