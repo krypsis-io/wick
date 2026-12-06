@@ -111,25 +111,39 @@ type agentSession struct {
 	redacted atomic.Int64
 }
 
+// startSession is startAgentSession. A test replaces it.
+var startSession = startAgentSession
+
 // startWithSignals runs startAgentSession. A signal from sigs during the
 // start stops the identity check and fails the start.
 func startWithSignals(f proxyFlags, sigs <-chan os.Signal, stderr io.Writer) (*agentSession, error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	watching := make(chan struct{})
+	// interrupted reports whether the watcher took a signal from sigs.
+	interrupted := make(chan bool, 1)
 	go func() {
-		defer close(watching)
 		select {
 		case <-sigs:
 			cancel()
+			interrupted <- true
 		case <-ctx.Done():
+			interrupted <- false
 		}
 	}()
-	a, err := startAgentSession(ctx, f, stderr)
-	interrupted := ctx.Err() != nil
+	a, err := startSession(ctx, f, stderr)
 	cancel()
-	<-watching
-	if err == nil && interrupted {
-		a.cleanup()
+	stopped := <-interrupted
+	if !stopped {
+		// The watcher can take ctx.Done when a signal is also waiting.
+		select {
+		case <-sigs:
+			stopped = true
+		default:
+		}
+	}
+	if stopped {
+		if err == nil {
+			a.cleanup()
+		}
 		return nil, errInterrupted
 	}
 	return a, wickError(err)
@@ -165,16 +179,14 @@ func startAgentSession(ctx context.Context, f proxyFlags, stderr io.Writer) (_ *
 
 	var replacer redact.Replacer
 	if f.tokenize {
-		if a.tokens, a.unlock, err = sessionTokens(f.saveTokens, stderr); err != nil {
-			return nil, err
-		}
-		replacer = a.tokens
-	} else {
-		base, err := resolveReplacer(cfg)
+		tokens, unlock, err := sessionTokens(f.saveTokens, stderr)
 		if err != nil {
 			return nil, err
 		}
-		replacer = applyPerPatternReplacements(base, cfg.CustomPatterns)
+		a.tokens, a.unlock = tokens, unlock
+		replacer = tokens
+	} else {
+		replacer = applyPerPatternReplacements(redact.Redacted, cfg.CustomPatterns)
 	}
 
 	a.upstream, err = agentproxy.NewUpstream(agentproxy.UpstreamOptions{

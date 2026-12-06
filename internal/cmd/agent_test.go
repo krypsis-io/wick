@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -503,6 +504,66 @@ func TestSaveTokens(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the saved token map has no entry for the value: %d entries", len(tm.Entries()))
+	}
+}
+
+// A signal that arrives at the end of the start must stop the start, also
+// when the watcher takes it after the start function has returned.
+func TestSignalAtEndOfStartInterrupts(t *testing.T) {
+	orig := startSession
+	t.Cleanup(func() { startSession = orig })
+	for i := range 200 {
+		sigs := make(chan os.Signal, 1)
+		cleaned := false
+		startSession = func(context.Context, proxyFlags, io.Writer) (*agentSession, error) {
+			sigs <- os.Interrupt
+			return &agentSession{unlock: func() { cleaned = true }}, nil
+		}
+		a, err := startWithSignals(proxyFlags{}, sigs, io.Discard)
+		if !errors.Is(err, errInterrupted) || a != nil || !cleaned {
+			t.Fatalf("attempt %d: session %v, err %v, cleaned %t; want errInterrupted and a cleaned session", i, a, err, cleaned)
+		}
+	}
+}
+
+// With a token file that exists and no key in the keychain, the start fails
+// with an error and does not panic.
+func TestSaveTokensWithoutKeychainKey(t *testing.T) {
+	kubeconfig, _ := testCluster(t)
+	tokenFile := filepath.Join(t.TempDir(), "tokens.enc")
+	writeTestFile(t, tokenFile, "not a token map")
+	_, err := startAgentSession(context.Background(), proxyFlags{kubeconfig: kubeconfig, context: testContext, tokenize: true, saveTokens: tokenFile}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "the system keychain has no key") {
+		t.Errorf("err = %v", err)
+	}
+	unlock, err := lockTokenFile(tokenFile, false)
+	if err != nil {
+		t.Fatalf("the token file is still locked: %v", err)
+	}
+	unlock()
+}
+
+// The hash style gives an unkeyed placeholder, which would let the agent
+// confirm a guess of a value. The proxy uses the standard placeholder.
+func TestSessionIgnoresHashStyle(t *testing.T) {
+	kubeconfig, api := testCluster(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(home, ".config", "wick", "config.yaml"), "style: hash\n")
+	var stderr bytes.Buffer
+	a, err := startAgentSession(context.Background(), proxyFlags{kubeconfig: kubeconfig, context: testContext}, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.close() })
+	if !strings.Contains(stderr.String(), `wick: proxy mode ignores style "hash" and uses [REDACTED]`) {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+	_, body, err := agentRequest(a.kubeconfig, testContext, podsPath)
+	if err != nil || strings.Contains(body, api.envValue) || !strings.Contains(body, `"value":"[REDACTED]"`) {
+		t.Errorf("response %s, err %v, want the standard placeholder", body, err)
 	}
 }
 

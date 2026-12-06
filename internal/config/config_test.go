@@ -126,7 +126,7 @@ func TestLoadProxyUsesOnlyPatternsAndBlocklist(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := &Config{
-		Style:     "stars",
+		Style:     "redacted",
 		Format:    "json",
 		RulesFile: "global-rules.toml",
 		CustomPatterns: []detect.CustomPattern{
@@ -145,7 +145,8 @@ func TestLoadProxyUsesOnlyPatternsAndBlocklist(t *testing.T) {
 	}
 
 	wantNotice := "wick: proxy mode ignores allowlist, disable_rules, format, rules_file, style, unknown_key in " + projectPath + "\n" +
-		"wick: proxy mode ignores replacement in patterns of " + projectPath + "\n"
+		"wick: proxy mode ignores replacement in patterns of " + projectPath + "\n" +
+		"wick: proxy mode ignores style \"stars\" and uses [REDACTED]\n"
 	if notice.String() != wantNotice {
 		t.Errorf("notice =\n%s\nwant\n%s", notice.String(), wantNotice)
 	}
@@ -170,6 +171,25 @@ func TestLoadProxyNoNoticeForCleanFile(t *testing.T) {
 			}
 			if notice.Len() != 0 {
 				t.Errorf("notice = %q, want none", notice.String())
+			}
+		})
+	}
+}
+
+func TestLoadProxyIgnoresGlobalStyle(t *testing.T) {
+	for _, style := range []string{"hash", "stars", "custom=X"} {
+		t.Run(style, func(t *testing.T) {
+			writeConfigs(t, "style: \""+style+"\"\n", "")
+			var notice bytes.Buffer
+			cfg, err := LoadProxy(ProxyOptions{}, &notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Style != "redacted" {
+				t.Errorf("Style = %q, want redacted", cfg.Style)
+			}
+			if want := "wick: proxy mode ignores style \"" + style + "\" and uses [REDACTED]\n"; notice.String() != want {
+				t.Errorf("notice = %q, want %q", notice.String(), want)
 			}
 		})
 	}
