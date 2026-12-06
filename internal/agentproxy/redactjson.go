@@ -241,9 +241,10 @@ var identityMetadata = []string{"name", "namespace", "uid", "resourceVersion", "
 // The API server checks only that the fields of an owner reference are not
 // empty, so a user who can write an object can put any text there. A field
 // skips the detector only when it has the shape of the identity it names.
+// kind is not in the list: an AWS access key ID has the shape of a kind, and
+// the detector does not change real kinds.
 var identityOwnerRef = map[string]*regexp.Regexp{
 	"apiVersion": regexp.MustCompile(`^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?v[0-9]+((alpha|beta)[0-9]+)?$`),
-	"kind":       regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`),
 	"name":       regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`),
 	"uid":        regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`),
 }

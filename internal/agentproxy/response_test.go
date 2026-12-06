@@ -507,7 +507,7 @@ func TestOwnerReferenceFreeTextRedacted(t *testing.T) {
 		"metadata": map[string]any{
 			"name": "c",
 			"ownerReferences": []any{map[string]any{
-				"apiVersion": "x/v1", "kind": "Kind " + key, "name": "name " + key, "uid": key,
+				"apiVersion": "x/v1", "kind": key, "name": "name " + key, "uid": key,
 			}},
 		},
 	})
