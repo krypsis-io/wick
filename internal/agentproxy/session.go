@@ -216,7 +216,11 @@ type status struct {
 }
 
 func writeStatus(w http.ResponseWriter, code int, reason, message string) {
-	body, _ := json.Marshal(status{
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(status{
 		Kind:       "Status",
 		APIVersion: "v1",
 		Status:     "Failure",
@@ -224,10 +228,6 @@ func writeStatus(w http.ResponseWriter, code int, reason, message string) {
 		Reason:     reason,
 		Code:       code,
 	})
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(code)
-	_, _ = w.Write(append(body, '\n'))
 }
 
 // newSessionCA makes a CA and a server certificate for 127.0.0.1. The CA
