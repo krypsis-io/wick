@@ -106,15 +106,27 @@ func (r *redactor) redactKeys(v any) {
 			}
 		}
 		sort.Strings(changed)
+		// next holds the next suffix to try for each redacted name, so that
+		// many keys with one redacted name do not search from 2 each time.
+		var next map[string]int
 		for _, key := range changed {
 			child := val[key]
 			delete(val, key)
-			name := r.key(key)
-			for n := 2; ; n++ {
-				if _, taken := val[name]; !taken {
-					break
+			base := r.key(key)
+			name := base
+			if _, taken := val[name]; taken {
+				if next == nil {
+					next = make(map[string]int)
 				}
-				name = r.key(key) + " (" + strconv.Itoa(n) + ")"
+				n := max(next[base], 2)
+				for {
+					name = base + " (" + strconv.Itoa(n) + ")"
+					n++
+					if _, taken := val[name]; !taken {
+						break
+					}
+				}
+				next[base] = n
 			}
 			val[name] = child
 		}

@@ -1313,6 +1313,44 @@ func wantStreamError(t *testing.T, body string, events int) {
 	}
 }
 
+func TestRedactedKeyCollisionsStayLinear(t *testing.T) {
+	const n = 2000
+	r := redactor{}.forResponse()
+	for i := range n {
+		r.keys[fmt.Sprintf("key-%d", i)] = "[REDACTED]"
+	}
+	r.keys["[REDACTED] (3)"] = "[REDACTED] (3)"
+	var out map[string]any
+	allocs := testing.AllocsPerRun(1, func() {
+		out = make(map[string]any, n+1)
+		out["[REDACTED] (3)"] = "taken"
+		for i := range n {
+			out[fmt.Sprintf("key-%d", i)] = i
+		}
+		r.redactKeys(out)
+	})
+	if len(out) != n+1 || out["[REDACTED] (3)"] != "taken" {
+		t.Fatalf("keys were lost or overwritten: %d keys, (3) = %v", len(out), out["[REDACTED] (3)"])
+	}
+	for i := range n {
+		name := "[REDACTED]"
+		if i > 0 {
+			name = fmt.Sprintf("[REDACTED] (%d)", i+1)
+			if i >= 2 {
+				name = fmt.Sprintf("[REDACTED] (%d)", i+2)
+			}
+		}
+		if _, ok := out[name]; !ok {
+			t.Fatalf("no key %q", name)
+		}
+	}
+	// A search that starts at suffix 2 for every key makes about n*n/2 new
+	// names.
+	if allocs > 50*n {
+		t.Errorf("redactKeys made %.0f allocations for %d colliding keys", allocs, n)
+	}
+}
+
 func TestResponderRedactsPodLogs(t *testing.T) {
 	key := randomAWSKeyID(t)
 	logs := "start\ntoken " + key + "\nnode " + ipShaped + "\ntail " + key
