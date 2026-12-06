@@ -311,7 +311,8 @@ func (p *protector) object(v any, path []any, secret bool) {
 }
 
 // nestedSecrets applies the Secret rule to every Secret and SecretList at any
-// depth under v, such as a SecretList in the status of a custom resource.
+// depth under v, such as a SecretList in the status of a custom resource. It
+// also masks every Helm release object at any depth.
 // format.ProcessJSON knows only objects with kind Secret, and the items of a
 // SecretList have no kind. path is the path of v. The function appends to it
 // and restores it, and the mask functions copy it.
@@ -325,6 +326,10 @@ func (p *protector) nestedSecrets(v any, path []any) {
 				p.maskSecret(c, path)
 			case "SecretList":
 				p.maskItems(c, path)
+			default:
+				if isHelmRelease(c) {
+					p.maskHelmRelease(c, path)
+				}
 			}
 			p.nestedSecrets(c, path)
 			path = path[:len(path)-1]

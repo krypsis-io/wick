@@ -1557,4 +1557,17 @@ func TestHelmReleaseConfigMapsMasked(t *testing.T) {
 	got = do(t, responderSession(t, testResponder(t, false, nil), serveJSON(event+"\n")), "GET", "/api/v1/namespaces/apps/configmaps?watch=true")
 	wantOK(t, got)
 	wantAbsent(t, got, payload)
+
+	// A custom resource can embed a ConfigMap list in its status.
+	cr := toJSON(t, map[string]any{
+		"kind": "Backup", "apiVersion": "example.com/v1",
+		"metadata": map[string]any{"name": "nightly", "namespace": "apps"},
+		"status": map[string]any{"captured": map[string]any{
+			"kind": "ConfigMapList", "apiVersion": "v1",
+			"items": []any{release(map[string]any{"owner": "helm"}, "sh.helm.release.v1.web.v3")},
+		}},
+	})
+	got = do(t, responderSession(t, testResponder(t, false, nil), serveJSON(cr)), "GET", "/apis/example.com/v1/namespaces/apps/backups/nightly")
+	wantOK(t, got)
+	wantAbsent(t, got, payload)
 }
