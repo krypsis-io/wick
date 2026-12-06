@@ -2,6 +2,7 @@ package agentproxy
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/transport"
 )
 
 // UpstreamOptions selects the kubeconfig entry that the proxy uses to reach
@@ -48,9 +50,9 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 		return nil, fmt.Errorf("load kubeconfig: %w", err)
 	}
 
-	tls := restConfig.TLSClientConfig
-	defaultTLS := tls.Insecure || tls.CAFile != "" || len(tls.CAData) > 0 ||
-		tls.CertFile != "" || len(tls.CertData) > 0
+	tlsCfg := restConfig.TLSClientConfig
+	defaultTLS := tlsCfg.Insecure || tlsCfg.CAFile != "" || len(tlsCfg.CAData) > 0 ||
+		tlsCfg.CertFile != "" || len(tlsCfg.CertData) > 0
 	serverURL, _, err := rest.DefaultServerURL(restConfig.Host, "", schema.GroupVersion{}, defaultTLS)
 	if err != nil {
 		return nil, fmt.Errorf("parse the API server address: %w", err)
@@ -61,12 +63,31 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 	restConfig.Wrap(func(rt http.RoundTripper) http.RoundTripper {
 		return &networkMark{next: rt}
 	})
-	transport, err := rest.TransportFor(restConfig)
+	transportConfig, err := restConfig.TransportConfig()
+	if err != nil {
+		return nil, fmt.Errorf("build the upstream transport: %w", err)
+	}
+	// An exec plugin also runs from the TLS handshake, when the server asks
+	// for a client certificate and the cached credential has expired. That
+	// call is inside the network transport, so its error gets fixed text here.
+	if holder := transportConfig.TLS.GetCertHolder; holder != nil && holder.GetCert != nil {
+		getCert := holder.GetCert
+		transportConfig.TLS.GetCertHolder = &transport.GetCertHolder{
+			GetCert: func() (*tls.Certificate, error) {
+				cert, err := getCert()
+				if err != nil {
+					return nil, errCredentials
+				}
+				return cert, nil
+			},
+		}
+	}
+	roundTripper, err := transport.New(transportConfig)
 	if err != nil {
 		return nil, fmt.Errorf("build the upstream transport: %w", err)
 	}
 
-	up := &Upstream{Transport: transport, URL: serverURL}
+	up := &Upstream{Transport: roundTripper, URL: serverURL}
 	if raw, err := clientConfig.RawConfig(); err == nil {
 		up.Context = opts.Context
 		if up.Context == "" {
@@ -111,6 +132,10 @@ func (e *responseError) Unwrap() error { return e.err }
 
 const loginFailedMessage = "wick: upstream login failed: the kubeconfig credentials could not be obtained"
 
+// errCredentials replaces the error of a credential callback that fails
+// during the TLS handshake.
+var errCredentials = errors.New("the kubeconfig credentials could not be obtained")
+
 type networkMark struct{ next http.RoundTripper }
 
 func (m *networkMark) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -133,6 +158,8 @@ func upstreamErrorStatus(r *http.Request, err error, redact func(string) string)
 	var response *responseError
 	f := flowFrom(r.Context())
 	switch {
+	case errors.Is(err, errCredentials):
+		return http.StatusUnauthorized, "Unauthorized", loginFailedMessage
 	case errors.As(err, &unreachable):
 		return http.StatusBadGateway, "", "wick: the upstream API server is unreachable: " + redact(err.Error())
 	case errors.As(err, &response):

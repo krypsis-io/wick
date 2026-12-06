@@ -1,6 +1,7 @@
 package agentproxy
 
 import (
+	"bufio"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -28,6 +29,7 @@ import (
 const (
 	pluginModeEnv  = "WICK_TEST_EXEC_PLUGIN"
 	pluginValueEnv = "WICK_TEST_EXEC_VALUE"
+	pluginStateEnv = "WICK_TEST_EXEC_STATE"
 )
 
 // TestMain lets the test binary act as a kubeconfig exec plugin, so the exec
@@ -45,6 +47,20 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case "bad-time":
 		fmt.Printf(`{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"x","expirationTimestamp":%q}}`, "time"+value)
+		os.Exit(0)
+	case "expired-then-bad":
+		// The first run gives a token that is already expired, so client-go
+		// runs the plugin again at its next credential check. Later runs
+		// print a credential that does not decode.
+		state := os.Getenv(pluginStateEnv)
+		if _, err := os.Stat(state); err != nil {
+			if err := os.WriteFile(state, nil, 0o600); err != nil {
+				os.Exit(1)
+			}
+			fmt.Printf(`{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"x","expirationTimestamp":"2000-01-01T00:00:00Z"}}`)
+			os.Exit(0)
+		}
+		fmt.Printf(`{"apiVersion":"client.authentication.k8s.io/v1","kind":%q,"status":{"token":"x"}}`, "Kind"+value)
 		os.Exit(0)
 	case "fail":
 		fmt.Println("plugin stdout " + value)
@@ -622,5 +638,99 @@ func TestExecPluginOutputNotInResponse(t *testing.T) {
 				t.Errorf("the upstream received %d requests, want 0", n)
 			}
 		})
+	}
+}
+
+// The upstream asks for a client certificate, so client-go runs the plugin
+// again inside the TLS handshake. The first credential is already expired
+// then, and the second run prints a credential that does not decode. The
+// redact function changes nothing, so the test passes only when the proxy
+// keeps the client-go error text out of the response.
+func TestExecPluginOutputNotInResponseFromTLSHandshake(t *testing.T) {
+	rec := &recorder{}
+	srv := httptest.NewUnstartedServer(rec)
+	srv.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	value := randomToken(t)
+	user := execUser("expired-then-bad", value)
+	user.Exec.Env = append(user.Exec.Env, clientcmdapi.ExecEnvVar{
+		Name:  pluginStateEnv,
+		Value: filepath.Join(t.TempDir(), "plugin-ran"),
+	})
+	s := startSession(t, Config{
+		Upstream: loadUpstream(t, srv.URL, serverCAPEM(srv), user),
+		Redact:   func(text string) string { return text },
+	})
+
+	got := do(t, s, "GET", "/api/v1/pods")
+	st := wantStatus(t, got, http.StatusUnauthorized)
+	wantAbsent(t, got, value)
+	if st.Message != loginFailedMessage || st.Reason != "Unauthorized" {
+		t.Errorf("status = %+v", st)
+	}
+	if n := rec.count(); n != 0 {
+		t.Errorf("the upstream received %d requests, want 0", n)
+	}
+}
+
+func TestSessionCloseEndsUpgradedConnection(t *testing.T) {
+	upstreamClosed := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_, _ = io.Copy(io.Discard, conn)
+		close(upstreamClosed)
+	})
+	s := startSession(t, Config{Upstream: startUpstream(t, handler, &clientcmdapi.AuthInfo{Token: randomToken(t)})})
+
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(s.CAPEM())
+	conn, err := tls.Dial("tcp", s.Addr(), &tls.Config{RootCAs: pool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest("GET", "https://"+s.Addr()+"/api/v1/namespaces/payments/pods/web/exec", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Token())
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	if err := req.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status code = %d, want 101", resp.StatusCode)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-upstreamClosed:
+	case <-time.After(10 * time.Second):
+		t.Error("the upstream connection is open after Close")
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("the agent connection is open after Close: %v", err)
 	}
 }

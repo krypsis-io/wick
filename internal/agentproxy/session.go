@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -56,6 +57,13 @@ type Session struct {
 	caPEM    []byte
 	token    string
 	done     chan struct{}
+
+	// ctx ends when Close starts. Every proxied request stops with it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	closed bool
+	active sync.WaitGroup
 }
 
 const certLifetime = 7 * 24 * time.Hour
@@ -94,6 +102,7 @@ func New(cfg Config) (*Session, error) {
 		token:    base64.RawURLEncoding.EncodeToString(tokenBytes),
 		done:     make(chan struct{}),
 	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	discard := log.New(io.Discard, "", 0)
 	s.proxy = &httputil.ReverseProxy{
 		Rewrite:        s.rewrite,
@@ -131,15 +140,40 @@ func (s *Session) Token() string { return s.token }
 // Done is closed when the session no longer serves requests.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Close stops the listener and closes all connections, including watches.
+// Close stops the listener and closes all connections, including watches and
+// upgraded connections. It returns when no request is in progress.
 func (s *Session) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	// http.Server.Close does not close a connection that the reverse proxy
+	// took over for a protocol upgrade. The reverse proxy closes it when the
+	// request context ends.
+	s.cancel()
 	err := s.server.Close()
 	<-s.done
+	s.active.Wait()
 	return err
+}
+
+// begin counts one request as in progress. It returns false after Close.
+func (s *Session) begin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.active.Add(1)
+	return true
 }
 
 // ServeHTTP handles one request from the agent.
 func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.begin() {
+		writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "wick: the session is closed")
+		return
+	}
+	defer s.active.Done()
 	if !s.authorized(r) {
 		writeStatus(w, http.StatusUnauthorized, "Unauthorized", "wick: the session token is missing or wrong")
 		return
@@ -162,7 +196,9 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cleanHeaders(r.Header)
 	r.Header.Set("Accept", accept)
 
-	ctx := context.WithValue(r.Context(), flowKey{}, &flow{request: req})
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), flowKey{}, &flow{request: req}))
+	defer cancel()
+	defer context.AfterFunc(s.ctx, cancel)()
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
