@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/krypsis-io/wick/detect"
-	"github.com/krypsis-io/wick/format"
 	"github.com/krypsis-io/wick/redact"
 )
 
@@ -68,8 +67,7 @@ func newResponder(opts ResponseOptions, l limits) (*Responder, error) {
 // Redact removes sensitive values from plain text. It has the signature of
 // Config.Redact.
 func (r *Responder) Redact(text string) string {
-	out, _ := format.ProcessPlain(text, r.red.detector, r.red.replacer)
-	return out
+	return r.red.text(text)
 }
 
 // Handle checks and rewrites one upstream response. It has the signature of
@@ -120,15 +118,20 @@ func (r *Responder) Handle(req *Request, resp *http.Response) error {
 		return fail(errContentEncoding)
 	}
 
+	red := r.red.forResponse()
+	if resp.Request != nil {
+		if f := flowFrom(resp.Request.Context()); f != nil {
+			red.replacer = countingReplacer{next: red.replacer, n: &f.redacted}
+		}
+	}
 	if IsPodLog(req) {
-		return r.podLog(resp, from, upstream, s, fail)
+		return r.podLog(resp, from, upstream, s, fail, red.text)
 	}
 
-	red := r.red.forResponse()
 	secret := req.IsResource && req.Resource == "secrets"
 	switch {
 	case !req.IsResource && req.Path == "/healthz":
-		return r.healthz(resp, from, upstream, s, fail)
+		return r.healthz(resp, from, upstream, s, fail, red.text)
 	case !req.IsResource && req.Path == "/openapi/v3":
 		return r.buffered(resp, upstream, s, fail, "application/json", decoded(red.openAPIIndex))
 	case !req.IsResource && strings.HasPrefix(req.Path, "/openapi/"):
@@ -318,7 +321,7 @@ func (r *Responder) buffered(resp *http.Response, upstream io.ReadCloser, s *slo
 
 // healthz handles the one plain-text path. The body is at most 256 bytes and
 // goes through the detector as text.
-func (r *Responder) healthz(resp *http.Response, from http.Header, upstream io.ReadCloser, s *slot, fail func(error) error) error {
+func (r *Responder) healthz(resp *http.Response, from http.Header, upstream io.ReadCloser, s *slot, fail func(error) error, redactText func(string) string) error {
 	mediaType, _, err := mime.ParseMediaType(from.Get("Content-Type"))
 	if err != nil || len(from.Values("Content-Type")) != 1 || (mediaType != "text/plain" && mediaType != "application/json") {
 		return fail(errContentType)
@@ -331,14 +334,14 @@ func (r *Responder) healthz(resp *http.Response, from http.Header, upstream io.R
 	if len(raw) > maxHealthzBytes {
 		return fail(errHealthz)
 	}
-	text := r.Redact(strings.ToValidUTF8(string(raw), "�"))
+	text := redactText(strings.ToValidUTF8(string(raw), "�"))
 	setBody(resp, []byte(text), s, "text/plain; charset=utf-8")
 	return nil
 }
 
 // podLog gives the agent the pod log through RedactLogStream. An error on a
 // log request is a one-line JSON Status, and keeps its JSON content type.
-func (r *Responder) podLog(resp *http.Response, from http.Header, upstream io.ReadCloser, s *slot, fail func(error) error) error {
+func (r *Responder) podLog(resp *http.Response, from http.Header, upstream io.ReadCloser, s *slot, fail func(error) error, redactText func(string) string) error {
 	contentType := "text/plain"
 	if _, ok := jsonContentType(from); ok {
 		contentType = "application/json"
@@ -349,7 +352,7 @@ func (r *Responder) podLog(resp *http.Response, from http.Header, upstream io.Re
 		return fail(errors.New("the pod log response has no request"))
 	}
 	resp.Body = &slotCloser{ReadCloser: upstream, slot: s}
-	if err := RedactLogStream(resp, resp.Request.URL.Query(), r.Redact); err != nil {
+	if err := RedactLogStream(resp, resp.Request.URL.Query(), redactText); err != nil {
 		return fail(err)
 	}
 	setBodyHeaders(resp.Header, contentType)

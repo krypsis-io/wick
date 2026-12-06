@@ -33,6 +33,9 @@ type Upstream struct {
 	// Context and Cluster are the kubeconfig names in use.
 	Context string
 	Cluster string
+	// Namespace is the namespace of the context, or empty when the context
+	// sets none.
+	Namespace string
 	// marked is true when Transport has the network mark inside its
 	// credential wrappers, as the transport from NewUpstream does.
 	marked bool
@@ -107,8 +110,11 @@ func NewUpstream(opts UpstreamOptions) (*Upstream, error) {
 			up.Context = raw.CurrentContext
 		}
 		up.Cluster = opts.Cluster
-		if kctx, ok := raw.Contexts[up.Context]; ok && up.Cluster == "" {
-			up.Cluster = kctx.Cluster
+		if kctx, ok := raw.Contexts[up.Context]; ok {
+			if up.Cluster == "" {
+				up.Cluster = kctx.Cluster
+			}
+			up.Namespace = kctx.Namespace
 		}
 	}
 	return up, nil
@@ -125,6 +131,8 @@ type flow struct {
 	// reachedNetwork is true when the request passed every credential
 	// wrapper and went to the network transport.
 	reachedNetwork atomic.Bool
+	// redacted counts the values that the response stage replaced.
+	redacted atomic.Int64
 }
 
 type flowKey struct{}

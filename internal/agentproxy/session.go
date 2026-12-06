@@ -35,8 +35,9 @@ type Decision struct {
 	Message string
 }
 
-// Config holds the parts of a session. Every field is required, so that a
-// session cannot start without a policy or a response stage.
+// Config holds the parts of a session. Every field except Record is
+// required, so that a session cannot start without a policy or a response
+// stage.
 type Config struct {
 	Upstream *Upstream
 	// Policy decides whether a request goes upstream.
@@ -46,6 +47,10 @@ type Config struct {
 	Response func(*Request, *http.Response) error
 	// Redact removes sensitive values from the text of proxy-owned errors.
 	Redact func(string) string
+	// Record, when set, receives one Event for each request after the agent
+	// has the whole response. A watch or a log follow gives its event when
+	// the stream ends. Close returns after the events of all requests.
+	Record func(Event)
 }
 
 // Session is one running proxy. It listens on 127.0.0.1 with its own CA and
@@ -194,44 +199,76 @@ func (s *Session) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.active.Done()
+	if s.cfg.Record == nil {
+		s.serve(w, r)
+		return
+	}
+	start := time.Now()
+	sw := &statusWriter{ResponseWriter: w}
+	ev := s.serve(sw, r)
+	ev.Status = sw.status
+	ev.Duration = time.Since(start)
+	s.cfg.Record(ev)
+}
+
+// serve handles one request and returns its event without the status and
+// the duration.
+func (s *Session) serve(w http.ResponseWriter, r *http.Request) Event {
+	start := time.Now()
 	if !s.authorized(r) {
 		writeStatus(w, http.StatusUnauthorized, "Unauthorized", "wick: the session token is missing or wrong")
-		return
+		ev := newEvent(start, r.Method, nil)
+		ev.Decision = DecisionUnauthorized
+		return ev
 	}
 	// An upgraded connection carries raw bytes in both directions, so no
 	// response stage could see them. The API server also serves watches over
 	// WebSocket. No request that the proxy allows needs an upgrade.
 	if isUpgrade(r) {
 		writeStatus(w, http.StatusForbidden, "Forbidden", "wick: protocol upgrades are not supported by the agent proxy")
-		return
+		ev := newEvent(start, r.Method, nil)
+		ev.Decision = DecisionDeny
+		return ev
 	}
 	req, err := ParseRequest(r.Method, r.URL)
 	if err != nil {
 		writeStatus(w, http.StatusBadRequest, "BadRequest", "wick: "+err.Error())
-		return
+		ev := newEvent(start, r.Method, nil)
+		ev.Decision = DecisionInvalid
+		return ev
 	}
+	ev := newEvent(start, r.Method, req)
 	if d := s.cfg.Policy(req); !d.Allow {
 		message := d.Message
 		if message == "" {
 			message = "wick: the request is denied by agent policy"
 		}
 		writeStatus(w, http.StatusForbidden, "Forbidden", message)
-		return
+		ev.Decision = DecisionDeny
+		return ev
 	}
 	// Close can start while the policy runs. A request must not start
 	// upstream work, such as an exec plugin, after that.
 	if s.ctx.Err() != nil {
 		writeStatus(w, http.StatusServiceUnavailable, "ServiceUnavailable", "wick: the session is closed")
-		return
+		ev.Decision = DecisionClosed
+		return ev
+	}
+	ev.Decision = DecisionAllow
+	if !req.IsResource {
+		ev.Path = req.Path
 	}
 
 	accept := rewriteAccept(strings.Join(r.Header.Values("Accept"), ","))
 	cleanHeaders(r.Header)
 
-	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), flowKey{}, &flow{request: req, accept: accept, marked: s.cfg.Upstream.marked}))
+	f := &flow{request: req, accept: accept, marked: s.cfg.Upstream.marked}
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), flowKey{}, f))
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
+	ev.Redacted = f.redacted.Load()
+	return ev
 }
 
 // isUpgrade reports whether the request asks for a protocol upgrade.

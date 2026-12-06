@@ -89,6 +89,12 @@ func (r redactor) forResponse() *redactor {
 	return &r
 }
 
+// text removes sensitive values from plain text.
+func (r *redactor) text(s string) string {
+	out, _ := format.ProcessPlain(s, r.detector, r.replacer)
+	return out
+}
+
 // The key cache lives as long as a watch stream, so it has a byte limit as
 // well as an entry limit.
 const (
