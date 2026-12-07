@@ -364,9 +364,11 @@ func (p *protector) maskSecret(obj map[string]any, path []any) {
 				if value == nil || value == "" {
 					continue
 				}
-				masked := p.red.mask(value, false)
+				var masked string
 				if encode {
 					masked = p.red.maskData(value)
+				} else {
+					masked = p.red.mask(value, false)
 				}
 				p.restores = append(p.restores, restore{path: join(path, field, key), value: masked})
 				payload[key] = ""
@@ -409,9 +411,11 @@ func (p *protector) maskHelmRelease(obj map[string]any, path []any) {
 				if value == nil || value == "" {
 					continue
 				}
-				masked := p.red.mask(value, false)
+				var masked string
 				if field == "binaryData" {
 					masked = p.red.maskData(value)
+				} else {
+					masked = p.red.mask(value, false)
 				}
 				p.restores = append(p.restores, restore{path: join(path, field, key), value: masked})
 				payload[key] = ""
@@ -468,8 +472,8 @@ func (r *redactor) mask(v any, encode bool) string {
 }
 
 // maskData returns the base64 placeholder for one value of the data field
-// of a Secret. The detector finds the decoded form of a value in other text,
-// such as a log line, so the decoded form gets the token.
+// of a Secret. The token belongs to the decoded form, so a value gets one
+// token in data, in stringData and in the last-applied annotation.
 func (r *redactor) maskData(v any) string {
 	return r.mask(decodeData(v), true)
 }

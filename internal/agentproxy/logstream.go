@@ -113,7 +113,8 @@ const (
 	// END line can still belong to the key.
 	logKeyTailEnd
 	// logDroppedTail: a held block reached a limit. Its other lines can
-	// have any length. Only the END line of the block ends this state.
+	// have any length. The END line of the block ends this state, and a new
+	// BEGIN line starts a new hold.
 	logDroppedTail
 )
 
@@ -278,9 +279,15 @@ func (b *logBody) process(line, terminator string, truncated bool) {
 			b.emit(redacted, terminator, false)
 			return
 		}
-		if !b.endLine(line, text, redacted, terminator, truncated) {
-			b.emit(b.redact(line), terminator, truncated)
+		if b.endLine(line, text, redacted, terminator, truncated) {
+			return
 		}
+		if end := keyBlockEnd(line); end != "" {
+			b.state, b.heldEnd = logHold, end
+			b.hold(line, terminator, truncated)
+			return
+		}
+		b.emit(b.redact(line), terminator, truncated)
 		return
 	}
 

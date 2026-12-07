@@ -1138,3 +1138,43 @@ func TestLogStreamFixtures(t *testing.T) {
 		})
 	}
 }
+
+// A block that has no END line must not let a later key block pass line by
+// line.
+func TestLogStreamKeyAfterDroppedBlock(t *testing.T) {
+	_, keyLines := testKey(t)
+	filler := make([]string, maxHeldLines+5)
+	for i := range filler {
+		filler[i] = "worker " + strconv.Itoa(i) + " started"
+	}
+	cases := []struct {
+		name  string
+		begin string
+		body  []string
+	}{
+		{"line limit", "-----BEGIN PRIVATE KEY-----", filler},
+		{"byte limit", "-----BEGIN PRIVATE KEY-----", []string{strings.Repeat("x", maxHeldBytes+1)}},
+		{"same block type", "-----BEGIN RSA PRIVATE KEY-----", filler},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var input strings.Builder
+			input.WriteString("starting\n" + c.begin + "\n" + strings.Join(c.body, "\n") + "\n")
+			prefixed := make([]string, len(keyLines))
+			for i, line := range keyLines {
+				prefixed[i] = "web.1 | " + line
+				input.WriteString(prefixed[i] + "\n")
+			}
+			input.WriteString("ready\n")
+			out := redactLog(t, strings.NewReader(input.String()), testRedact)
+			wantNoLine(t, out, keyLines[1:len(keyLines)-1])
+			wantNoLine(t, out, prefixed)
+			if strings.Contains(out, keyLines[0]) {
+				t.Errorf("the output has the BEGIN header of the second key: %.200q", out)
+			}
+			if !strings.HasPrefix(out, "starting\n") || !strings.HasSuffix(out, "\nready\n") {
+				t.Errorf("the lines around the key blocks changed: %.200q", out[max(0, len(out)-300):])
+			}
+		})
+	}
+}
