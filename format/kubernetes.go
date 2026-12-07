@@ -101,3 +101,13 @@ func redactLastApplied(val string, d *detect.Detector, replacer redact.Replacer,
 	trail := body[len(strings.TrimRight(body, jsonSpace)):]
 	return lead + strings.TrimSuffix(buf.String(), "\n") + trail, true
 }
+
+// itemKind returns the kind that the items under key inherit in an object of
+// the given kind. The items of a SecretList are Secrets, and the API server
+// omits their kind.
+func itemKind(kind, key string) string {
+	if kind == "SecretList" && key == "items" {
+		return "Secret"
+	}
+	return ""
+}

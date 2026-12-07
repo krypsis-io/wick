@@ -7,7 +7,8 @@ import (
 	"github.com/krypsis-io/wick/redact"
 )
 
-// ProcessEnv parses KEY=VALUE lines, redacting only the VALUE portion.
+// ProcessEnv parses KEY=VALUE lines, redacting only the VALUE portion. A
+// line with a finding outside the value is redacted as a whole.
 func ProcessEnv(input string, detector *detect.Detector, replacer redact.Replacer) (string, []detect.Finding) {
 	lines := strings.Split(input, "\n")
 	var allFindings []detect.Finding
@@ -38,14 +39,40 @@ func ProcessEnv(input string, detector *detect.Detector, replacer redact.Replace
 		valueStart := len(key) + len(prefix)
 		valueEnd := valueStart + len(stripped)
 		allFound := detector.Detect(line)
-		var found []detect.Finding
+		var found, quoted []detect.Finding
+		outside := false
 		for _, f := range allFound {
-			if f.Start >= valueStart && f.End <= valueEnd {
+			switch {
+			case f.Start < len(key):
+				outside = true
+			case f.Start >= valueStart && f.End <= valueEnd:
 				// Shift offsets to be relative to stripped value.
 				f.Start -= valueStart
 				f.End -= valueStart
 				found = append(found, f)
+			default:
+				// The match includes a quote around the value.
+				f.Start = max(f.Start, valueStart) - valueStart
+				f.End = min(f.End, valueEnd) - valueStart
+				if f.Start < f.End {
+					f.Value = stripped[f.Start:f.End]
+					quoted = append(quoted, f)
+				}
 			}
+		}
+		for _, q := range quoted {
+			if !overlapsAny(found, q) {
+				found = append(found, q)
+			}
+		}
+
+		if outside {
+			for j := range allFound {
+				allFound[j].Line = i + 1
+			}
+			result[i] = redact.Redact(line, allFound, replacer)
+			allFindings = append(allFindings, allFound...)
+			continue
 		}
 
 		if len(found) > 0 {
@@ -74,4 +101,13 @@ func stripQuotes(s string) (stripped, prefix, suffix string) {
 		}
 	}
 	return s, "", ""
+}
+
+func overlapsAny(fs []detect.Finding, f detect.Finding) bool {
+	for _, k := range fs {
+		if f.Start < k.End && k.Start < f.End {
+			return true
+		}
+	}
+	return false
 }

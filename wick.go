@@ -29,6 +29,9 @@ import (
 // Redact detects and redacts secrets and PII in the input string.
 // It auto-detects the input format (JSON, YAML, .env, plain text) and
 // applies format-aware redaction. The function is safe for concurrent use.
+// When the input looks like it holds a Kubernetes Secret but cannot be
+// parsed, Redact returns format.RedactionFailed and
+// format.ErrUnparsedSecret.
 func Redact(input string, opts ...Option) (string, Report, error) {
 	cfg := defaultConfig()
 	for _, o := range opts {
@@ -41,7 +44,10 @@ func Redact(input string, opts ...Option) (string, Report, error) {
 	}
 
 	replacer := buildReplacer(cfg.replacer, cfg.customPatterns)
-	redacted, findings := format.Process(input, detector, replacer)
+	redacted, findings, err := format.ProcessStrict(input, detector, replacer)
+	if err != nil {
+		return redacted, Report{}, err
+	}
 	return redacted, buildReport(findings), nil
 }
 
@@ -119,7 +125,8 @@ func buildReport(findings []detect.Finding) Report {
 // SaveTokenMap to persist it encrypted with an AES-256 key (see GenerateKey).
 // Each unique value gets a stable token of the form [RULEID-N], so the same
 // value always maps to the same token within a single Dehydrate call. Use
-// WithTokenMap to keep the tokens of an earlier call.
+// WithTokenMap to keep the tokens of an earlier call. Input that Redact
+// cannot redact gives format.RedactionFailed and format.ErrUnparsedSecret.
 func Dehydrate(input string, opts ...Option) (string, TokenMap, error) {
 	cfg := defaultConfig()
 	for _, o := range opts {
@@ -148,7 +155,10 @@ func Dehydrate(input string, opts ...Option) (string, TokenMap, error) {
 		}
 		tr = redact.NewTokenizeReplacerFrom(existing)
 	}
-	redacted, _ := format.Process(input, detector, tr)
+	redacted, _, err := format.ProcessStrict(input, detector, tr)
+	if err != nil {
+		return redacted, TokenMap{}, err
+	}
 
 	entries := tr.Entries()
 	tm := TokenMap{entries: make(map[string]*TokenEntry, len(entries))}

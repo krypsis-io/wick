@@ -510,7 +510,11 @@ func processStdin(detector *detect.Detector, replacer redact.Replacer, outputFor
 }
 
 func processInput(input string, d *detect.Detector, replacer redact.Replacer, outputFmt string) (int, error) {
-	redacted, findings := format.Process(input, d, replacer)
+	redacted, findings, err := format.ProcessStrict(input, d, replacer)
+	if err != nil {
+		fmt.Println(format.RedactionFailed)
+		return 0, err
+	}
 
 	if outputFmt == "json" {
 		jsonOut, err := output.JSON(redacted, findings)
@@ -571,6 +575,7 @@ func processDir(dir, outDir string, d *detect.Detector, replacer redact.Replacer
 	}
 
 	total := 0
+	var failed []string
 	err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -594,7 +599,11 @@ func processDir(dir, outDir string, d *detect.Detector, replacer redact.Replacer
 			return err
 		}
 
-		redacted, findings := format.Process(string(data), d, replacer)
+		redacted, findings, perr := format.ProcessStrict(string(data), d, replacer)
+		if perr != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", relPath, perr)
+			failed = append(failed, relPath)
+		}
 		total += len(findings)
 
 		if err := os.WriteFile(outPath, []byte(redacted), info.Mode()); err != nil {
@@ -607,6 +616,9 @@ func processDir(dir, outDir string, d *detect.Detector, replacer redact.Replacer
 		}
 		return nil
 	})
+	if err == nil && len(failed) > 0 {
+		err = fmt.Errorf("could not redact %d file(s): %s", len(failed), strings.Join(failed, ", "))
+	}
 	return total, err
 }
 

@@ -31,7 +31,7 @@ func hookEnv(t *testing.T, project string) {
 	t.Chdir(repo)
 }
 
-func testRedactor() (func(string) string, error) { return newHookRedactor(io.Discard) }
+func testRedactor() (func(string) (string, error), error) { return newHookRedactor(io.Discard) }
 
 // hookTestdata is absolute because the tests change the working directory.
 var hookTestdata, _ = filepath.Abs(filepath.Join("testdata", "hook"))
@@ -277,7 +277,7 @@ func TestClaudeCodeHook_RepositoryConfigCannotTurnRedactionOff(t *testing.T) {
 			hookEnv(t, tt.config)
 			in := []byte(`{"tool_name":"mcp__x__y","tool_response":"key ` + secret + `"}`)
 			var notice bytes.Buffer
-			out, err := claudeCodeHook(in, nil, func() (func(string) string, error) { return newHookRedactor(&notice) })
+			out, err := claudeCodeHook(in, nil, func() (func(string) (string, error), error) { return newHookRedactor(&notice) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -377,8 +377,8 @@ func TestClaudeCodeHook_Deadline(t *testing.T) {
 	secret := randomAWSKeyID(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	slow := func() (func(string) string, error) {
-		return func(s string) string { <-release; return s }, nil
+	slow := func() (func(string) (string, error), error) {
+		return func(s string) (string, error) { <-release; return s, nil }, nil
 	}
 	for _, tt := range []struct{ name, in, want string }{
 		{"Bash", `{"tool_name":"Bash","tool_response":{"stdout":"key ` + secret + `","stderr":"","interrupted":false,"isImage":false}}`,
@@ -427,7 +427,7 @@ func TestClaudeCodeHook_NoFindings(t *testing.T) {
 
 func TestClaudeCodeHook_OtherTools(t *testing.T) {
 	secret := randomAWSKeyID(t)
-	noRedactor := func() (func(string) string, error) {
+	noRedactor := func() (func(string) (string, error), error) {
 		t.Error("redactor built for a tool that the hook does not cover")
 		return nil, errors.New("not covered")
 	}
@@ -454,10 +454,10 @@ func TestClaudeCodeHook_Failures(t *testing.T) {
 		stringFailed = `"[wick: redaction failed]"`
 		blocksFailed = `[{"text":"[wick: redaction failed]","type":"text"},{"type":"image","data":"AAAA","mimeType":"image/png"}]`
 	)
-	buildErr := func() (func(string) string, error) { return nil, errors.New("detector: bad rule") }
-	buildPanic := func() (func(string) string, error) { panic("bad rule") }
-	redactPanic := func() (func(string) string, error) {
-		return func(string) string { panic("bad input") }, nil
+	buildErr := func() (func(string) (string, error), error) { return nil, errors.New("detector: bad rule") }
+	buildPanic := func() (func(string) (string, error), error) { panic("bad rule") }
+	redactPanic := func() (func(string) (string, error), error) {
+		return func(string) (string, error) { panic("bad input") }, nil
 	}
 	tooBig := []byte(bashIn[:len(bashIn)-2] + strings.Repeat("a", maxStdinBytes) + `"}}`)
 
@@ -465,7 +465,7 @@ func TestClaudeCodeHook_Failures(t *testing.T) {
 		name    string
 		in      []byte
 		readErr error
-		build   func() (func(string) string, error)
+		build   func() (func(string) (string, error), error)
 		want    string
 	}{
 		{"truncated Bash input", []byte(bashIn[:40]), nil, testRedactor, bashFailed},
