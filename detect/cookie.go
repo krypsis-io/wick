@@ -76,8 +76,9 @@ func enclosingQuote(line string, start int) headerEnd {
 }
 
 // nextElement returns the start of the next string in a JSON array or Python
-// list after the closing quote of the previous one at stop, or -1.
-func nextElement(line string, stop int, e headerEnd) int {
+// list after the closing quote of the previous one at stop, or -1, and where
+// that string ends. A Python list can use a different quote for each element.
+func nextElement(line string, stop int, e headerEnd) (int, headerEnd) {
 	i := stop + 1
 	if e.escaped {
 		i++
@@ -86,7 +87,7 @@ func nextElement(line string, stop int, e headerEnd) int {
 		i++
 	}
 	if i >= len(line) || line[i] != ',' {
-		return -1
+		return -1, e
 	}
 	i++
 	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
@@ -94,14 +95,15 @@ func nextElement(line string, stop int, e headerEnd) int {
 	}
 	if e.escaped {
 		if i >= len(line) || line[i] != '\\' {
-			return -1
+			return -1, e
 		}
 		i++
 	}
-	if i >= len(line) || line[i] != e.closer {
-		return -1
+	if i >= len(line) || (line[i] != '"' && line[i] != '\'') || (e.escaped && line[i] != e.closer) {
+		return -1, e
 	}
-	return i + 1
+	e.closer = line[i]
+	return i + 1, e
 }
 
 // Separators that start the next cookie in a header value.
@@ -293,8 +295,8 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 
 		next, stop := value(pos, end, setCookie)
 		for array && stop < len(line) {
-			p := nextElement(line, stop, end)
-			if p < 0 {
+			var p int
+			if p, end = nextElement(line, stop, end); p < 0 {
 				break
 			}
 			next, stop = value(p, end, setCookie)

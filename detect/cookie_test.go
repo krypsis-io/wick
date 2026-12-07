@@ -96,3 +96,17 @@ func TestCookieHeader_Disabled(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieListWithMixedQuotes(t *testing.T) {
+	const v = "Zx81kQp2Lm9vRt4Ws7Yb3Nc6Hq0"
+	d := &Detector{}
+	for _, line := range []string{
+		`{'Cookie': ['theme=dark', "sid=` + v + `"]}`,
+		`{'Cookie': ["theme=dark", 'sid=` + v + `']}`,
+	} {
+		found := d.matchCookies(line, 1)
+		if len(found) != 1 || found[0].Value != v {
+			t.Errorf("matchCookies(%q) = %v", line, found)
+		}
+	}
+}
