@@ -150,6 +150,10 @@ func TestProcessStrict_SecretFollowedByText(t *testing.T) {
 	for _, in := range []string{
 		"{\n  \"kind\": \"Secret\",\n  \"data\": {\n    \"app.conf\": \"" + v + "\"\n  }\n}\ndone\n",
 		`{"kind":"Secret","data":{"app.conf":"` + v + `"}} done`,
+		"\"kind\": Secret\ndata:\n  app.conf: " + v + "\nbroken: [\n",
+		"'kind': Secret\ndata:\n  app.conf: " + v + "\nbroken: [\n",
+		"kind: Secret # comment\ndata:\n  app.conf: " + v + "\nbroken: [\n",
+		"{'kind': Secret, data: {app.conf: " + v + "}} [",
 	} {
 		out, findings, err := ProcessStrict(in, d, redact.Redacted)
 		if !errors.Is(err, ErrUnparsedSecret) || out != RedactionFailed || findings != nil {

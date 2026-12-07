@@ -80,8 +80,8 @@ func decodeJSONStream(input string) ([]any, error) {
 }
 
 // secretMarker matches the kind field of a Kubernetes Secret or SecretList
-// in JSON or YAML.
-var secretMarker = regexp.MustCompile(`"kind"\s*:\s*"Secret(?:List)?"|(?m)^[\s-]*kind:\s*["']?Secret(?:List)?["']?\s*$|[{,]\s*kind:\s*["']?Secret(?:List)?["']?\s*[,}]`)
+// in JSON or YAML. YAML keys can be quoted and a line can end in a comment.
+var secretMarker = regexp.MustCompile(`"kind"\s*:\s*"Secret(?:List)?"|(?m)^[\s-]*["']?kind["']?\s*:\s*["']?Secret(?:List)?["']?\s*(?:#.*)?$|[{,]\s*["']?kind["']?\s*:\s*["']?Secret(?:List)?["']?\s*[,}]`)
 
 // hasSecretMarker reports whether s looks like it holds a Kubernetes Secret.
 func hasSecretMarker(s string) bool {
