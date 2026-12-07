@@ -135,6 +135,9 @@ type logBody struct {
 	heldLines int
 	// heldEnd is the END header of the held or dropped block, in upper case.
 	heldEnd string
+	// outerEnd is the END header of a dropped block that is still open while a
+	// later block is held.
+	outerEnd string
 
 	line []byte
 	out  []byte
@@ -283,6 +286,7 @@ func (b *logBody) process(line, terminator string, truncated bool) {
 			return
 		}
 		if end := keyBlockEnd(line); end != "" {
+			b.outerEnd = b.heldEnd
 			b.state, b.heldEnd = logHold, end
 			b.hold(line, terminator, truncated)
 			return
@@ -362,7 +366,7 @@ func (b *logBody) hold(line, terminator string, truncated bool) {
 	}
 
 	block := string(b.held)
-	b.held, b.heldLines, b.state = b.held[:0], 0, logNormal
+	b.release()
 	redacted := b.redact(block)
 	if keySurvives(block, redacted) {
 		redacted = logPlaceholder
@@ -372,8 +376,17 @@ func (b *logBody) hold(line, terminator string, truncated bool) {
 
 // dropHeld discards the held block and writes the marker in its place.
 func (b *logBody) dropHeld() {
-	b.held, b.heldLines, b.state = b.held[:0], 0, logNormal
+	b.release()
 	b.out = append(b.out, incompleteKeyMarker+"\n"...)
+}
+
+// release empties the hold buffer. The state returns to the earlier dropped
+// block if one is still open.
+func (b *logBody) release() {
+	b.held, b.heldLines, b.state = b.held[:0], 0, logNormal
+	if b.outerEnd != "" {
+		b.state, b.heldEnd, b.outerEnd = logDroppedTail, b.outerEnd, ""
+	}
 }
 
 // emit adds one output line. truncated is true when the read limit cut the
