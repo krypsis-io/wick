@@ -147,7 +147,15 @@ func parseGitleaksTOML(data []byte) ([]SecretRule, error) {
 // compileAllow compiles a raw gitleaks allowlist into its matchable form.
 // Regexes that fail to compile are skipped so one bad entry does not discard
 // the rest of the allowlist.
+//
+// wick scans streams, not files, so two kinds of gitleaks allowlist compile to
+// an empty allowlist that never matches. An AND allowlist with paths needs a
+// file path to match. A regexTarget = "line" allowlist would let other text on
+// the same line suppress a real secret.
 func compileAllow(a gitleaksAllow) compiledAllow {
+	if a.RegexTarget == "line" || (strings.EqualFold(a.Condition, "AND") && len(a.Paths) > 0) {
+		return compiledAllow{}
+	}
 	ca := compiledAllow{
 		StopWords:   a.StopWords,
 		RegexTarget: a.RegexTarget,
@@ -216,7 +224,8 @@ func matchSecretRules(rules []SecretRule, line string, lineNum int) []Finding {
 // isAllowed reports whether any allowlist suppresses a finding. Targets mirror
 // gitleaks: regexes run against the secret by default, the full regex match for
 // RegexTarget == "match", or the line for RegexTarget == "line"; stopwords
-// always run against the secret.
+// always run against the secret. compileAllow drops line-target allowlists
+// from the rule files.
 func isAllowed(allows []compiledAllow, line, fullMatch, secret string) bool {
 	for _, a := range allows {
 		target := secret

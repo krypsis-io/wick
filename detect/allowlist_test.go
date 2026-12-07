@@ -1,6 +1,8 @@
 package detect
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"testing"
 )
 
@@ -109,5 +111,81 @@ func TestAllowlist_AWSExampleKey(t *testing.T) {
 		if f.Value == "AKIAIOSFODNN7EXAMPLE" {
 			t.Errorf("AWS example key should be allowlisted: %+v", f)
 		}
+	}
+}
+
+func TestGenericKey_SameLineTextDoesNotSuppress(t *testing.T) {
+	d, err := New()
+	if err != nil {
+		t.Fatalf("failed to create detector: %v", err)
+	}
+	var secret, line string
+	found := func(input string) bool {
+		for _, f := range d.Detect(input) {
+			if f.Value == secret {
+				return true
+			}
+		}
+		return false
+	}
+	// A random value can contain a stopword or fall below the entropy floor,
+	// so draw until the plain line is detected.
+	for range 20 {
+		b := make([]byte, 24)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
+		}
+		secret = base64.RawURLEncoding.EncodeToString(b)
+		line = `client_secret: "` + secret + `"`
+		if found(line) {
+			break
+		}
+	}
+	if !found(line) {
+		t.Fatalf("baseline line not detected: %q", line)
+	}
+	for _, extra := range []string{
+		` # RUN --mount=type=secret,id=npm`,
+		` // import { a } from "b"`,
+		` LICENSE = "MIT" LIC_FILES_CHKSUM = "file://x" SRCREV = "abc123"`,
+	} {
+		if !found(line + extra) {
+			t.Errorf("secret not detected with %q on the same line", extra)
+		}
+	}
+
+	for _, benign := range []string{
+		`RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci`,
+		`import { createClientSecretProvider } from "@azure/identity"`,
+		`SRCREV = "0123456789abcdef0123456789abcdef01234567"`,
+	} {
+		for _, f := range d.Detect(benign) {
+			if f.RuleID == "generic-api-key" {
+				t.Errorf("unexpected generic-api-key finding %q in %q", f.Value, benign)
+			}
+		}
+	}
+}
+
+func TestCompileAllow_StreamOnlyTargets(t *testing.T) {
+	rules, err := LoadSecretRulesFromBytes([]byte(`
+[[rules]]
+id = "test-token"
+regex = '''tok_([a-z0-9]{12})'''
+keywords = ["tok_"]
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''\.bb$''']
+regexes = ['''.''']
+[[rules.allowlists]]
+regexTarget = "line"
+regexes = ['''ignore-me''']
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := matchSecretRules(rules, "tok_abc123def456 ignore-me", 1)
+	if len(findings) != 1 {
+		t.Errorf("got %d findings, want 1: %+v", len(findings), findings)
 	}
 }
