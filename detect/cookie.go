@@ -59,6 +59,51 @@ func newHeaderEnd(open string) headerEnd {
 	return headerEnd{}
 }
 
+// enclosingQuote returns the end of a header value that starts inside a
+// quoted string, such as logfmt headers="Cookie: a=b", where the opening
+// quote comes before the header name. start is the index of the header name.
+func enclosingQuote(line string, start int) headerEnd {
+	if start == 0 {
+		return headerEnd{}
+	}
+	switch q := line[start-1]; q {
+	case '"':
+		return headerEnd{closer: q, escaped: start > 1 && line[start-2] == '\\'}
+	case '\'':
+		return headerEnd{closer: q}
+	}
+	return headerEnd{}
+}
+
+// nextElement returns the start of the next string in a JSON array or Python
+// list after the closing quote of the previous one at stop, or -1.
+func nextElement(line string, stop int, e headerEnd) int {
+	i := stop + 1
+	if e.escaped {
+		i++
+	}
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if i >= len(line) || line[i] != ',' {
+		return -1
+	}
+	i++
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if e.escaped {
+		if i >= len(line) || line[i] != '\\' {
+			return -1
+		}
+		i++
+	}
+	if i >= len(line) || line[i] != e.closer {
+		return -1
+	}
+	return i + 1
+}
+
 // Separators that start the next cookie in a header value.
 const (
 	sepSemicolon    = iota // Cookie: a=b; c=d
@@ -126,17 +171,17 @@ type scanner struct {
 	last map[scanKey]scanResult
 }
 
-func (s *scanner) next(e headerEnd, pos, kind int) int {
+func (s *scanner) next(e headerEnd, pos, kind int) (sep, stop int) {
 	k := scanKey{e, kind}
 	if r, ok := s.last[k]; ok && pos >= r.start && pos <= r.stop && (r.sep < 0 || pos <= r.sep) {
-		return r.sep
+		return r.sep, r.stop
 	}
-	sep, stop := e.next(s.line, pos, kind)
+	sep, stop = e.next(s.line, pos, kind)
 	if s.last == nil {
 		s.last = make(map[scanKey]scanResult)
 	}
 	s.last[k] = scanResult{start: pos, sep: sep, stop: stop}
-	return sep
+	return sep, stop
 }
 
 // matchCookies returns a finding for each cookie value in the Cookie and
@@ -146,8 +191,10 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 		return nil
 	}
 	var findings []Finding
-	// pair parses a cookie at pos. It returns the end of the pair, or -1 when
-	// no pair parses there or the name is a Set-Cookie attribute.
+	// pair parses a cookie at pos. It returns the end of the pair before any
+	// trailing blanks, or -1 when no pair parses there or the name is a
+	// Set-Cookie attribute. The blanks are kept because a space separates
+	// values in a Go header dump.
 	pair := func(pos int, end headerEnd, skipAttributes bool) int {
 		m := cookiePair.FindStringSubmatchIndex(line[pos:])
 		if m == nil {
@@ -176,20 +223,17 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 				Line:     lineNum,
 			})
 		}
-		return pos + m[1]
+		p := pos + m[1]
+		for line[p-1] == ' ' || line[p-1] == '\t' {
+			p--
+		}
+		return p
 	}
 
 	sc := scanner{line: line}
-	pos := 0
-	for pos < len(line) {
-		loc := cookieHeader.FindStringSubmatchIndex(line[pos:])
-		if loc == nil {
-			break
-		}
-		setCookie := loc[2] >= 0 || loc[4] >= 0
-		end := newHeaderEnd(line[pos+loc[6] : pos+loc[7]])
-		pos += loc[1]
-
+	// value scans one header value from pos. It returns where the pairs end
+	// and where the value ends.
+	value := func(pos int, end headerEnd, setCookie bool) (next, stop int) {
 		if !setCookie {
 			// A pair that does not parse (flag, a=b,c, data={...}) skips to
 			// the next ';' so later cookies are still found.
@@ -197,13 +241,12 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 				if p := pair(pos, end, false); p >= 0 {
 					pos = p
 				}
-				i := sc.next(end, pos, sepSemicolon)
+				i, s := sc.next(end, pos, sepSemicolon)
 				if i < 0 {
-					break
+					return pos, s
 				}
 				pos = i + 1
 			}
-			continue
 		}
 
 		// Set-Cookie attributes (Path, Expires, ...) follow the cookie after
@@ -217,18 +260,46 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 			kind = sepCommaOrSpace
 		}
 		for {
-			i := sc.next(end, pos, kind)
+			i, s := sc.next(end, pos, kind)
 			if i < 0 {
-				break
+				return pos, s
 			}
 			pos = i + 1
 			if line[i] != ',' && i > 0 && strings.IndexByte("; \t", line[i-1]) >= 0 {
 				continue
 			}
-			if p := pair(pos, end, true); p >= 0 {
+			// After a space in a Go header dump a new value starts, so an
+			// attribute name there is a cookie name.
+			if p := pair(pos, end, line[i] == ','); p >= 0 {
 				pos = p
 			}
 		}
+	}
+
+	pos := 0
+	for pos < len(line) {
+		loc := cookieHeader.FindStringSubmatchIndex(line[pos:])
+		if loc == nil {
+			break
+		}
+		setCookie := loc[2] >= 0 || loc[4] >= 0
+		open := line[pos+loc[6] : pos+loc[7]]
+		end := newHeaderEnd(open)
+		if end.closer == 0 {
+			end = enclosingQuote(line, pos+loc[0])
+		}
+		array := strings.IndexByte(open, '[') >= 0 && end.closer != ']'
+		pos += loc[1]
+
+		next, stop := value(pos, end, setCookie)
+		for array && stop < len(line) {
+			p := nextElement(line, stop, end)
+			if p < 0 {
+				break
+			}
+			next, stop = value(p, end, setCookie)
+		}
+		pos = next
 	}
 	return findings
 }
