@@ -210,3 +210,10 @@ func TestProcessYAML_TaggedScalars(t *testing.T) {
 		}
 	}
 }
+
+func TestHasSecretMarker_Escaped(t *testing.T) {
+	input := `{"\u006bind":"Se\u0063ret","data":{"app.conf":"b3BhcXVl"}} done`
+	if !hasSecretMarker(input) {
+		t.Errorf("no marker found in %q", input)
+	}
+}

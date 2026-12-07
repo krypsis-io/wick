@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -85,8 +86,20 @@ var secretMarker = regexp.MustCompile(`"kind"\s*:\s*"Secret(?:List)?"|(?m)^[\s-]
 
 // hasSecretMarker reports whether s looks like it holds a Kubernetes Secret.
 func hasSecretMarker(s string) bool {
+	if strings.Contains(s, `\u00`) {
+		// JSON can spell any letter of the marker as an escape.
+		s = asciiEscape.ReplaceAllStringFunc(s, func(esc string) string {
+			n, err := strconv.ParseUint(esc[2:], 16, 8)
+			if err != nil {
+				return esc
+			}
+			return string(rune(n))
+		})
+	}
 	return secretMarker.MatchString(s)
 }
+
+var asciiEscape = regexp.MustCompile(`\\u00[0-7][0-9A-Fa-f]`)
 
 func looksLikeEnv(content string) bool {
 	lines := strings.Split(content, "\n")
