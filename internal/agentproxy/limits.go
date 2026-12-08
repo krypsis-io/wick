@@ -27,8 +27,11 @@ const (
 	redactBaseDeadline   = 10 * time.Second
 	redactDeadlinePerMiB = 5 * time.Second
 	// maxAbandonedRedactions is the number of redactions that passed their
-	// deadline and still run. Go cannot stop a regular expression match, so
-	// such a redaction runs to its end and keeps its slot and bytes.
+	// deadline and still run, at which the proxy stops starting new
+	// redactions. Go cannot stop a regular expression match, so such a
+	// redaction runs to its end and keeps its slot and bytes. The check is
+	// made when a redaction starts, so redactions that already run can pass
+	// the number. The slot limits bound that excess.
 	maxAbandonedRedactions = 4
 )
 
