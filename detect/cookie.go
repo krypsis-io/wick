@@ -29,6 +29,10 @@ var cookieHeader = regexp.MustCompile(`(?i)(?:\b(set-)?cookie\\?["']?[ \t]{0,3}(
 // own [REDACTED] markers are not captured.
 var cookiePair = regexp.MustCompile(`^[ \t]*([!#$%&*+.^_|~0-9A-Za-z-]+)[ \t]*=[ \t]*(?:"([^"\\;]*)"|([^;\s"'\x60\\,\[\]]*))[ \t]*`)
 
+// cookiePairDQ is cookiePair for a value inside double quotes, where an
+// apostrophe is part of the value.
+var cookiePairDQ = regexp.MustCompile(`^[ \t]*([!#$%&*+.^_|~0-9A-Za-z'-]+)[ \t]*=[ \t]*(?:"([^"\\;]*)"|([^;\s"\x60\\,\[\]]*))[ \t]*`)
+
 var cookiePlaceholder = regexp.MustCompile(`^(?:\$\{.*\}|\$[A-Za-z_]\w*|\{\{.*\}\}|<[^>]*>|[*•x.]+)$`)
 
 // cookieAttributes are the Set-Cookie attribute names. A name=value pair after
@@ -111,6 +115,7 @@ const (
 	sepSemicolon    = iota // Cookie: a=b; c=d
 	sepComma               // folded Set-Cookie: a=b; Path=/, c=d
 	sepCommaOrSpace        // Set-Cookie in a Go header dump: [a=b; Path=/ c=d]
+	sepNone                // only the end of the value
 )
 
 func isSep(kind int, c byte) bool {
@@ -119,6 +124,8 @@ func isSep(kind int, c byte) bool {
 		return c == ';'
 	case sepComma:
 		return c == ','
+	case sepNone:
+		return false
 	}
 	return c == ',' || c == ' ' || c == '\t'
 }
@@ -193,12 +200,36 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 		return nil
 	}
 	var findings []Finding
+	// covered marks the bytes of parsed pairs. A header name inside a pair,
+	// such as csrf-cookie=v, does not start a header.
+	var covered []bool
+	// visited holds the separators and list elements that an earlier header
+	// already parsed. The rest of the line parses the same way again, so the
+	// scan stops there. This keeps a line with many headers linear.
+	type visit struct {
+		pos       int
+		end       headerEnd
+		setCookie bool
+	}
+	visited := make(map[visit]bool)
+	seen := func(pos int, end headerEnd, setCookie bool) bool {
+		k := visit{pos, end, setCookie}
+		if visited[k] {
+			return true
+		}
+		visited[k] = true
+		return false
+	}
 	// pair parses a cookie at pos. It returns the end of the pair before any
 	// trailing blanks, or -1 when no pair parses there or the name is a
 	// Set-Cookie attribute. The blanks are kept because a space separates
 	// values in a Go header dump.
 	pair := func(pos int, end headerEnd, skipAttributes bool) int {
-		m := cookiePair.FindStringSubmatchIndex(line[pos:])
+		re := cookiePair
+		if end.closer == '"' {
+			re = cookiePairDQ
+		}
+		m := re.FindStringSubmatchIndex(line[pos:])
 		if m == nil {
 			return -1
 		}
@@ -225,6 +256,12 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 				Line:     lineNum,
 			})
 		}
+		if covered == nil {
+			covered = make([]bool, len(line))
+		}
+		for i := pos + m[2]; i < pos+m[1]; i++ {
+			covered[i] = true
+		}
 		p := pos + m[1]
 		for line[p-1] == ' ' || line[p-1] == '\t' {
 			p--
@@ -233,9 +270,9 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 	}
 
 	sc := scanner{line: line}
-	// value scans one header value from pos. It returns where the pairs end
-	// and where the value ends.
-	value := func(pos int, end headerEnd, setCookie bool) (next, stop int) {
+	// value scans one header value from pos. It returns where the value ends,
+	// or the end of the line when an earlier header already parsed the rest.
+	value := func(pos int, end headerEnd, setCookie bool) int {
 		if !setCookie {
 			// A pair that does not parse (flag, a=b,c, data={...}) skips to
 			// the next ';' so later cookies are still found.
@@ -245,7 +282,10 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 				}
 				i, s := sc.next(end, pos, sepSemicolon)
 				if i < 0 {
-					return pos, s
+					return s
+				}
+				if seen(i, end, setCookie) {
+					return len(line)
 				}
 				pos = i + 1
 			}
@@ -264,7 +304,10 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 		for {
 			i, s := sc.next(end, pos, kind)
 			if i < 0 {
-				return pos, s
+				return s
+			}
+			if seen(i, end, setCookie) {
+				return len(line)
 			}
 			pos = i + 1
 			if line[i] != ',' && i > 0 && strings.IndexByte("; \t", line[i-1]) >= 0 {
@@ -278,30 +321,35 @@ func (d *Detector) matchCookies(line string, lineNum int) []Finding {
 		}
 	}
 
-	pos := 0
-	for pos < len(line) {
-		loc := cookieHeader.FindStringSubmatchIndex(line[pos:])
+	// Every header on the line is parsed, because the value of one header can
+	// run over the start of the next one.
+	for from := 0; from < len(line); {
+		loc := cookieHeader.FindStringSubmatchIndex(line[from:])
 		if loc == nil {
 			break
 		}
+		start, valueStart := from+loc[0], from+loc[1]
 		setCookie := loc[2] >= 0 || loc[4] >= 0
-		open := line[pos+loc[6] : pos+loc[7]]
+		open := line[from+loc[6] : from+loc[7]]
+		quotedName := strings.ContainsAny(line[start:from+loc[6]], `"'`)
+		from = valueStart
+		if covered != nil && covered[start] {
+			continue
+		}
 		end := newHeaderEnd(open)
-		if end.closer == 0 {
-			end = enclosingQuote(line, pos+loc[0])
+		if end.closer == 0 && !quotedName {
+			end = enclosingQuote(line, start)
 		}
 		array := strings.IndexByte(open, '[') >= 0 && end.closer != ']'
-		pos += loc[1]
 
-		next, stop := value(pos, end, setCookie)
+		stop := value(valueStart, end, setCookie)
 		for array && stop < len(line) {
 			var p int
-			if p, end = nextElement(line, stop, end); p < 0 {
+			if p, end = nextElement(line, stop, end); p < 0 || seen(p, end, setCookie) {
 				break
 			}
-			next, stop = value(p, end, setCookie)
+			stop = value(p, end, setCookie)
 		}
-		pos = next
 	}
 	return findings
 }
