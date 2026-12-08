@@ -2,6 +2,7 @@ package format
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,6 +97,8 @@ func redactInContext(contexts []detectContext, val string, d *detect.Detector, r
 	for i, line := range lines {
 		var found []detect.Finding
 		if i == 0 {
+			var candidates []detect.Finding
+			hasEmpty := false
 			for _, c := range contexts {
 				for _, f := range d.Detect(c.prefix + line + c.suffix) {
 					if f.Start < len(c.prefix) || f.End > len(c.prefix)+len(line) {
@@ -103,9 +106,11 @@ func redactInContext(contexts []detectContext, val string, d *detect.Detector, r
 					}
 					f.Start -= len(c.prefix)
 					f.End -= len(c.prefix)
-					found = mergeWidest(found, f, line)
+					candidates = append(candidates, f)
+					hasEmpty = hasEmpty || f.Start >= f.End
 				}
 			}
+			found = mergeAllWidest(candidates, line, hasEmpty)
 		} else {
 			found = d.Detect(line)
 		}
@@ -154,6 +159,121 @@ func mergeWidest(kept []detect.Finding, f detect.Finding, line string) []detect.
 		return mergeWidest(out, f, line)
 	}
 	return append(out, f)
+}
+
+// mergeAllWidest folds candidates into one list with mergeWidest, in order.
+// A custom pattern can match an empty string, and mergeSet cannot index an
+// empty span, so such input takes the direct path.
+func mergeAllWidest(candidates []detect.Finding, line string, hasEmpty bool) []detect.Finding {
+	if hasEmpty || len(candidates) < 2 {
+		var kept []detect.Finding
+		for _, f := range candidates {
+			kept = mergeWidest(kept, f, line)
+		}
+		return kept
+	}
+	m := newMergeSet(line)
+	for _, f := range candidates {
+		m.add(f)
+	}
+	return m.result()
+}
+
+// mergeSet gives the same result as a fold of mergeWidest over findings with
+// non-empty spans, in time near linear in the line length plus the number of
+// findings.
+//
+// mergeWidest keeps its list pairwise disjoint, and a union only grows over
+// the spans of the kept findings it absorbs. So adding f touches only the kept
+// findings that overlap f, processed in list order, and puts the result at
+// the end of the list. mergeSet finds those findings through a byte index.
+type mergeSet struct {
+	line  string
+	owner []int32 // per byte of line: 1 + id of a finding that covers it, or 0
+	// parent links an absorbed finding to the finding that absorbed it, so
+	// the owner entries of absorbed findings resolve to the live finding.
+	parent []int
+	items  []detect.Finding // by id, in insertion order
+	live   []bool
+	ids    []int
+}
+
+func newMergeSet(line string) *mergeSet {
+	return &mergeSet{line: line, owner: make([]int32, len(line))}
+}
+
+func (m *mergeSet) root(id int) int {
+	r := id
+	for m.parent[r] != r {
+		r = m.parent[r]
+	}
+	for m.parent[id] != r {
+		m.parent[id], id = r, m.parent[id]
+	}
+	return r
+}
+
+func (m *mergeSet) add(f detect.Finding) {
+	// Live findings are disjoint, so a walk over f's span meets each
+	// overlapping finding once, in increasing offset order.
+	ids := m.ids[:0]
+	for b := f.Start; b < f.End; {
+		o := m.owner[b]
+		if o == 0 {
+			b++
+			continue
+		}
+		r := m.root(int(o) - 1)
+		ids = append(ids, r)
+		b = m.items[r].End
+	}
+	m.ids = ids
+	slices.Sort(ids)
+
+	u := f
+	for _, id := range ids {
+		k := m.items[id]
+		if k.Start <= u.Start && u.End <= k.End {
+			return
+		}
+		if u.Start <= k.Start && k.End <= u.End {
+			continue
+		}
+		w := u
+		if k.End-k.Start > u.End-u.Start {
+			w = k
+		}
+		w.Start, w.End = min(u.Start, k.Start), max(u.End, k.End)
+		w.Value = m.line[w.Start:w.End]
+		u = w
+	}
+
+	id := len(m.items)
+	m.items = append(m.items, u)
+	m.live = append(m.live, true)
+	m.parent = append(m.parent, id)
+	for b := f.Start; b < f.End; {
+		if o := m.owner[b]; o != 0 {
+			b = m.items[m.root(int(o)-1)].End
+			continue
+		}
+		m.owner[b] = int32(id + 1)
+		b++
+	}
+	for _, k := range ids {
+		m.parent[k] = id
+		m.live[k] = false
+	}
+}
+
+func (m *mergeSet) result() []detect.Finding {
+	var out []detect.Finding
+	for id, f := range m.items {
+		if m.live[id] {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // pairName returns the sibling name of a {name, value} style object, given a
