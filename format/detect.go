@@ -3,6 +3,10 @@ package format
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -25,7 +29,7 @@ func Detect(content string) Format {
 	}
 
 	// JSON: starts with { or [ and is valid JSON
-	if (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid([]byte(trimmed)) {
+	if (trimmed[0] == '{' || trimmed[0] == '[') && (json.Valid([]byte(trimmed)) || isJSONStream(trimmed)) {
 		return FormatJSON
 	}
 
@@ -42,6 +46,61 @@ func Detect(content string) Format {
 	return FormatPlain
 }
 
+// envKey matches a variable name. Text such as a URL with a query string
+// also has the KEY=VALUE shape, but its "key" is not a name.
+var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+
+// isJSONStream reports whether content is two or more JSON values one after
+// another, such as the output of kubectl get -w -o json.
+func isJSONStream(content string) bool {
+	_, err := decodeJSONStream(content)
+	return err == nil
+}
+
+// decodeJSONStream decodes every JSON value in input. It returns an error
+// when input holds fewer than two values or anything that is not JSON.
+func decodeJSONStream(input string) ([]any, error) {
+	dec := json.NewDecoder(strings.NewReader(input))
+	dec.UseNumber()
+	var vals []any
+	for {
+		var v any
+		err := dec.Decode(&v)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, v)
+	}
+	if len(vals) < 2 {
+		return nil, errors.New("not a JSON value stream")
+	}
+	return vals, nil
+}
+
+// secretMarker matches the kind field of a Kubernetes Secret or SecretList
+// in JSON or YAML. YAML keys can be quoted and a line can end in a comment.
+var secretMarker = regexp.MustCompile(`"kind"\s*:\s*"Secret(?:List)?"|(?m)^[\s-]*["']?kind["']?\s*:\s*["']?Secret(?:List)?["']?\s*(?:#.*)?$|[{,]\s*["']?kind["']?\s*:\s*["']?Secret(?:List)?["']?\s*[,}]`)
+
+// hasSecretMarker reports whether s looks like it holds a Kubernetes Secret.
+func hasSecretMarker(s string) bool {
+	if strings.Contains(s, `\u00`) {
+		// JSON can spell any letter of the marker as an escape.
+		s = asciiEscape.ReplaceAllStringFunc(s, func(esc string) string {
+			n, err := strconv.ParseUint(esc[2:], 16, 8)
+			if err != nil {
+				return esc
+			}
+			return string(rune(n))
+		})
+	}
+	return secretMarker.MatchString(s)
+}
+
+var asciiEscape = regexp.MustCompile(`\\u00[0-7][0-9A-Fa-f]`)
+
 func looksLikeEnv(content string) bool {
 	lines := strings.Split(content, "\n")
 	envLines := 0
@@ -54,8 +113,7 @@ func looksLikeEnv(content string) bool {
 			return false
 		}
 		parts := strings.SplitN(line, "=", 2)
-		key := strings.TrimSpace(parts[0])
-		if key == "" || strings.Contains(key, " ") {
+		if !envKey.MatchString(strings.TrimSpace(parts[0])) {
 			return false
 		}
 		envLines++

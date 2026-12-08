@@ -218,7 +218,9 @@ Limits:
 | Kubernetes Secrets | Every value in `data` and `stringData` |
 | Personal data | Email addresses, IPv4 and IPv6 addresses, US phone numbers, US Social Security numbers |
 
-JSON, YAML, and `.env` input is parsed, so only the values change. JSON keys come out sorted.
+JSON, YAML, and `.env` input is parsed, so only the values change. JSON keys come out sorted. A secret in a key is redacted too.
+
+wick finds a Kubernetes Secret value by its position in the object. When the input has a Secret that is not valid JSON or YAML, for example a Secret followed by other text, wick writes `[wick: redaction failed]` in place of the input and exits with an error.
 
 Detection is rule-based. wick does not find formats it has no rule for, such as your internal token formats, ticket IDs, or hostnames, until you add them to `.wick.yaml`. Always read the output before you share it. wick is not a Git history scanner; for that, use Gitleaks or [TruffleHog](https://github.com/trufflesecurity/trufflehog).
 

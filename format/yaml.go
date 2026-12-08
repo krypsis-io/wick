@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/krypsis-io/wick/detect"
@@ -13,21 +14,35 @@ import (
 
 // ProcessYAML parses YAML, redacts string values, and preserves structure/comments.
 func ProcessYAML(input string, detector *detect.Detector, replacer redact.Replacer) (string, []detect.Finding) {
+	out, findings, ok := processYAML(input, detector, replacer, false)
+	if !ok {
+		return ProcessPlain(input, detector, replacer)
+	}
+	return out, findings
+}
+
+// processYAML is ProcessYAML without the plain-text fallback. ok is false
+// when input is not YAML, or when requireSecret is set and input holds no
+// Kubernetes Secret.
+func processYAML(input string, detector *detect.Detector, replacer redact.Replacer, requireSecret bool) (string, []detect.Finding, bool) {
 	docs, err := decodeYAMLStream(input)
 	if err != nil {
-		return ProcessPlain(input, detector, replacer)
+		return "", nil, false
+	}
+	if requireSecret && !slices.ContainsFunc(docs, hasSecret) {
+		return "", nil, false
 	}
 
 	var allFindings []detect.Finding
 	for _, doc := range docs {
-		walkYAML(doc, detector, replacer, &allFindings)
+		walkYAML(doc, "", detector, replacer, &allFindings)
 	}
 
 	out, err := encodeYAMLStream(docs)
 	if err != nil {
-		return ProcessPlain(input, detector, replacer)
+		return "", nil, false
 	}
-	return out, allFindings
+	return out, allFindings, true
 }
 
 // decodeYAMLStream decodes every document in input; yaml.Unmarshal would
@@ -82,7 +97,7 @@ func hasProseKey(n *yaml.Node) bool {
 func hasSecret(n *yaml.Node) bool {
 	if n.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			if n.Content[i].Value == "kind" && resolveAlias(n.Content[i+1]).Value == "Secret" {
+			if v := resolveAlias(n.Content[i+1]).Value; n.Content[i].Value == "kind" && (v == "Secret" || v == "SecretList") {
 				return true
 			}
 		}
@@ -110,11 +125,13 @@ func encodeYAMLStream(docs []*yaml.Node) (string, error) {
 	return buf.String(), nil
 }
 
-func walkYAML(node *yaml.Node, d *detect.Detector, replacer redact.Replacer, findings *[]detect.Finding) {
+// walkYAML redacts node. inherited is the kind of a mapping that does not
+// name its own, such as an item of a SecretList.
+func walkYAML(node *yaml.Node, inherited string, d *detect.Detector, replacer redact.Replacer, findings *[]detect.Finding) {
 	switch node.Kind {
 	case yaml.DocumentNode:
 		for _, child := range node.Content {
-			walkYAML(child, d, replacer, findings)
+			walkYAML(child, "", d, replacer, findings)
 		}
 	case yaml.MappingNode:
 		name, isPair := pairName(func(k string) (string, bool) {
@@ -125,11 +142,14 @@ func walkYAML(node *yaml.Node, d *detect.Detector, replacer redact.Replacer, fin
 			}
 			return "", false
 		})
-		kind := ""
+		kind, hasKind := "", false
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			if v := resolveAlias(node.Content[i+1]); node.Content[i].Value == "kind" && isStringScalar(v) {
-				kind = v.Value
+				kind, hasKind = v.Value, true
 			}
+		}
+		if !hasKind {
+			kind = inherited
 		}
 		// Content alternates: key, value, key, value...
 		for i := 0; i+1 < len(node.Content); i += 2 {
@@ -141,14 +161,14 @@ func walkYAML(node *yaml.Node, d *detect.Detector, replacer redact.Replacer, fin
 				continue
 			}
 			// A key can hold a secret too, e.g. a token used as a map key.
-			if isStringScalar(keyNode) {
+			if isTextScalar(keyNode) {
 				if result, changed := redactString(keyNode.Value, d, replacer, findings); changed {
 					keyNode.Value = result
 				}
 			}
 			// For scalar string values, pass the key as detection context so
 			// keyword-anchored rules match.
-			if isStringScalar(valNode) {
+			if isTextScalar(valNode) {
 				if key == lastAppliedAnnotation {
 					if result, changed := redactLastApplied(valNode.Value, d, replacer, findings); changed {
 						valNode.Value = result
@@ -164,17 +184,39 @@ func walkYAML(node *yaml.Node, d *detect.Detector, replacer redact.Replacer, fin
 				}
 				continue
 			}
-			walkYAML(valNode, d, replacer, findings)
+			if valNode.Kind == yaml.SequenceNode {
+				walkYAMLSeq(key, valNode, itemKind(kind, key), d, replacer, findings)
+				continue
+			}
+			walkYAML(valNode, "", d, replacer, findings)
 		}
 	case yaml.SequenceNode:
 		for _, child := range node.Content {
-			walkYAML(child, d, replacer, findings)
+			walkYAML(child, "", d, replacer, findings)
 		}
 	case yaml.ScalarNode:
-		if node.Tag == "!!str" || node.Tag == "" {
+		if isTextScalar(node) {
 			if result, changed := redactString(node.Value, d, replacer, findings); changed {
 				node.Value = result
 			}
+		}
+	}
+}
+
+// walkYAMLSeq redacts a sequence that is the value of key. Its text scalars
+// get key as detection context, the same as a scalar value of key. Mappings
+// in it get kind as their inherited kind.
+func walkYAMLSeq(key string, seq *yaml.Node, kind string, d *detect.Detector, replacer redact.Replacer, findings *[]detect.Finding) {
+	for _, child := range seq.Content {
+		switch {
+		case isTextScalar(child):
+			if result, changed := redactKeyedString(key, child.Value, d, replacer, findings); changed {
+				child.Value = result
+			}
+		case child.Kind == yaml.SequenceNode:
+			walkYAMLSeq(key, child, "", d, replacer, findings)
+		default:
+			walkYAML(child, kind, d, replacer, findings)
 		}
 	}
 }
@@ -183,7 +225,7 @@ func redactSecretPayloadYAML(payload *yaml.Node, d *detect.Detector, replacer re
 	for i := 0; i+1 < len(payload.Content); i += 2 {
 		valNode := resolveAlias(payload.Content[i+1])
 		if valNode.Kind != yaml.ScalarNode {
-			walkYAML(valNode, d, replacer, findings)
+			walkYAML(valNode, "", d, replacer, findings)
 			continue
 		}
 		// Unquoted stringData values such as PIN: 1234 are ints to YAML but
@@ -206,4 +248,18 @@ func resolveAlias(n *yaml.Node) *yaml.Node {
 
 func isStringScalar(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && (n.Tag == "!!str" || n.Tag == "")
+}
+
+// isTextScalar reports whether n is a scalar whose value can hold text. A
+// scalar with a local tag, such as !Sub or !Ref in a CloudFormation template,
+// is text; only the core types that are not strings are excluded.
+func isTextScalar(n *yaml.Node) bool {
+	if n.Kind != yaml.ScalarNode {
+		return false
+	}
+	switch n.Tag {
+	case "!!int", "!!float", "!!bool", "!!null", "!!timestamp":
+		return false
+	}
+	return true
 }

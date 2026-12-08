@@ -228,7 +228,7 @@ func TestTokensOneValueInConcurrentResponses(t *testing.T) {
 		}
 	}
 	tokens.mu.Lock()
-	entries := len(tokens.byValue)
+	entries := len(tokens.byKey)
 	tokens.mu.Unlock()
 	if entries != values {
 		t.Errorf("the token map has %d entries, want %d", entries, values)
@@ -356,7 +356,7 @@ func TestTokensKeepNoSourceText(t *testing.T) {
 	line := "before " + value + " after"
 	tokens.Replace(line[7:7+len(value)], testFinding(value))
 	tokens.mu.Lock()
-	e := tokens.byValue[value]
+	e := tokens.byKey[tokenKey{rule: "rule", value: value}]
 	tokens.mu.Unlock()
 	start := unsafe.StringData(line)
 	stored := unsafe.StringData(e.Original)
@@ -366,8 +366,10 @@ func TestTokensKeepNoSourceText(t *testing.T) {
 }
 
 // A Secret data value is base64. The token belongs to the decoded value, so
-// that the same value in a pod log gets the same token.
-func TestTokensSecretDataMatchesPodLog(t *testing.T) {
+// that the value has one token in data and in the last-applied annotation. The
+// same value in a pod log gets the token of the detector rule, not the token of
+// the Secret.
+func TestTokensSecretDataSeparateFromPodLog(t *testing.T) {
 	key := randomAWSKeyID(t)
 	applied := `{"kind":"Secret","apiVersion":"v1","data":{"k":"` + b64(key) + `"}}`
 	secretBody := toJSON(t, map[string]any{
@@ -386,34 +388,110 @@ func TestTokensSecretDataMatchesPodLog(t *testing.T) {
 		}
 		serveJSON(secretBody)(w, r)
 	}
-	s := tokenSession(t, testTokens(t, maxTokenEntries, maxTokenBytes), http.HandlerFunc(handler))
+	tokens := testTokens(t, maxTokenEntries, maxTokenBytes)
+	s := tokenSession(t, tokens, http.HandlerFunc(handler))
 
-	secret := do(t, s, "GET", "/api/v1/namespaces/default/secrets/s")
-	wantOK(t, secret)
-	wantAbsent(t, secret, key)
-	wantAbsent(t, secret, b64(key))
-	data, ok := at(t, decodeBody(t, secret.body), "data", "k").(string)
-	if !ok {
-		t.Fatalf("the Secret has no data value: %s", secret.body)
+	secretToken := func() string {
+		t.Helper()
+		secret := do(t, s, "GET", "/api/v1/namespaces/default/secrets/s")
+		wantOK(t, secret)
+		wantAbsent(t, secret, key)
+		wantAbsent(t, secret, b64(key))
+		data, ok := at(t, decodeBody(t, secret.body), "data", "k").(string)
+		if !ok {
+			t.Fatalf("the Secret has no data value: %s", secret.body)
+		}
+		placeholder, err := base64.StdEncoding.DecodeString(data)
+		if err != nil {
+			t.Fatalf("the data value is not base64: %s", data)
+		}
+		if !tokenPattern.Match(placeholder) {
+			t.Fatalf("the data value is not a token: %s", placeholder)
+		}
+		gotApplied, _ := at(t, decodeBody(t, secret.body), "metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration").(string)
+		if !strings.Contains(gotApplied, string(placeholder)) {
+			t.Errorf("the last-applied annotation does not hold the token %s: %s", placeholder, gotApplied)
+		}
+		return string(placeholder)
 	}
-	placeholder, err := base64.StdEncoding.DecodeString(data)
+	logToken := func() string {
+		t.Helper()
+		log := do(t, s, "GET", "/api/v1/namespaces/default/pods/p/log")
+		wantOK(t, log)
+		wantAbsent(t, log, key)
+		tok, ok := strings.CutPrefix(strings.TrimSuffix(log.body, "\n"), "line ")
+		if !ok || !tokenPattern.MatchString(tok) {
+			t.Fatalf("the log = %q, want one token", log.body)
+		}
+		return tok
+	}
+
+	fromSecret, fromLog := secretToken(), logToken()
+	if fromSecret == fromLog {
+		t.Errorf("the Secret value and the log value have the same token %s", fromSecret)
+	}
+	if got := secretToken(); got != fromSecret {
+		t.Errorf("the Secret token changed from %s to %s", fromSecret, got)
+	}
+	if got := logToken(); got != fromLog {
+		t.Errorf("the log token changed from %s to %s", fromLog, got)
+	}
+
+	tokens.mu.Lock()
+	defer tokens.mu.Unlock()
+	for k := range tokens.byKey {
+		if k.value == b64(key) {
+			t.Errorf("the token map has an entry for the base64 form of the data value under rule %s", k.rule)
+		}
+	}
+}
+
+func TestTokensKeyedByRule(t *testing.T) {
+	tokens := testTokens(t, maxTokenEntries, maxTokenBytes)
+	value := randomToken(t)
+	other := detect.Finding{Category: "secret", RuleID: "other", Value: value, End: len(value), Line: 1}
+
+	a := tokens.Replace(value, testFinding(value))
+	b := tokens.Replace(value, other)
+	if a != "[RULE-1]" || b != "[OTHER-1]" {
+		t.Fatalf("tokens = %s and %s, want [RULE-1] and [OTHER-1]", a, b)
+	}
+	if got := tokens.Replace(value, testFinding(value)); got != a {
+		t.Errorf("the second token of rule = %s, want %s", got, a)
+	}
+	if got := tokens.Replace(value, other); got != b {
+		t.Errorf("the second token of other = %s, want %s", got, b)
+	}
+}
+
+// A token file can hold one value under two rules, and a new session keeps
+// both tokens.
+func TestTokensSaveFileOneValueTwoRules(t *testing.T) {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	opts := TokenOptions{SaveFile: filepath.Join(t.TempDir(), "tokens.enc"), Key: func() ([]byte, error) { return key, nil }}
+	value := randomToken(t)
+	other := detect.Finding{Category: "secret", RuleID: "other", Value: value, End: len(value), Line: 1}
+
+	tokens, err := NewTokens(opts)
 	if err != nil {
-		t.Fatalf("the data value is not base64: %s", data)
+		t.Fatal(err)
 	}
-	if !tokenPattern.Match(placeholder) {
-		t.Fatalf("the data value is not a token: %s", placeholder)
+	a, b := tokens.Replace(value, testFinding(value)), tokens.Replace(value, other)
+	if err := tokens.Save(); err != nil {
+		t.Fatal(err)
 	}
-
-	gotApplied, _ := at(t, decodeBody(t, secret.body), "metadata", "annotations", "kubectl.kubernetes.io/last-applied-configuration").(string)
-	if !strings.Contains(gotApplied, string(placeholder)) {
-		t.Errorf("the last-applied annotation does not hold the token %s: %s", placeholder, gotApplied)
+	tokens, err = NewTokens(opts)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	log := do(t, s, "GET", "/api/v1/namespaces/default/pods/p/log")
-	wantOK(t, log)
-	wantAbsent(t, log, key)
-	if want := "line " + string(placeholder) + "\n"; log.body != want {
-		t.Errorf("the log = %q, want %q", log.body, want)
+	if got := tokens.Replace(value, testFinding(value)); got != a {
+		t.Errorf("the token of rule = %s in the next session, want %s", got, a)
+	}
+	if got := tokens.Replace(value, other); got != b {
+		t.Errorf("the token of other = %s in the next session, want %s", got, b)
 	}
 }
 
@@ -458,7 +536,7 @@ func TestTokensRejectBadTokenFile(t *testing.T) {
 		{"leading zero", "{" + entry("[RULE-01]", "a") + "}", 10, 1000},
 		{"no number", "{" + entry("[RULE-]", "a") + "}", 10, 1000},
 		{"plain text", "{" + entry("REDACTED", "a") + "}", 10, 1000},
-		{"one value twice", "{" + entry("[RULE-1]", "a") + "," + entry("[RULE-2]", "a") + "}", 10, 1000},
+		{"one rule and value twice", "{" + entry("[RULE-1]", "a") + "," + entry("[RULE-2]", "a") + "}", 10, 1000},
 		{"one token twice", `{"[RULE-1]":{"original":"a","replacement":"[RULE-1]","rule_id":"rule"},"[RULE-2]":{"original":"b","replacement":"[RULE-1]","rule_id":"rule"}}`, 10, 1000},
 		{"null entry", `{"[RULE-1]":null}`, 10, 1000},
 		{"entry limit", "{" + entry("[RULE-1]", "a") + "," + entry("[RULE-2]", "b") + "}", 1, 1000},

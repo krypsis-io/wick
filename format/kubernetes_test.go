@@ -1,6 +1,9 @@
 package format
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -117,6 +120,43 @@ func TestRedactLastApplied_KeepsNumbers(t *testing.T) {
 	for _, n := range []string{"12345678901234567890", "1.50"} {
 		if !strings.Contains(got, n) {
 			t.Errorf("number %s changed: %s", n, got)
+		}
+	}
+}
+
+func TestProcess_SecretListItemsWithoutKind(t *testing.T) {
+	d := newDetector(t)
+	v := base64.StdEncoding.EncodeToString([]byte(randomPassword(t)))
+	for _, tt := range []struct{ name, in string }{
+		{"json", `{"kind":"SecretList","items":[{"metadata":{"name":"a"},"data":{"app.conf":"` + v + `"}}]}`},
+		{"yaml", "kind: SecretList\nitems:\n  - metadata:\n      name: a\n    data:\n      app.conf: " + v + "\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, findings := Process(tt.in, d, redact.Redacted)
+			wantRedacted(t, out, len(findings), v)
+		})
+	}
+}
+
+func TestProcess_SecretListFixture(t *testing.T) {
+	raw, err := os.ReadFile("../internal/agentproxy/testdata/secret_list.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Items []struct {
+			Data map[string]string `json:"data"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := Process(string(raw), newDetector(t), redact.Redacted)
+	for _, item := range list.Items {
+		for _, v := range item.Data {
+			if v != "" && strings.Contains(out, `"`+v+`"`) {
+				t.Errorf("a data value is not masked:\n%s", out)
+			}
 		}
 	}
 }

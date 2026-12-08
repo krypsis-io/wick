@@ -2,6 +2,8 @@ package format
 
 import (
 	"encoding/json"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/krypsis-io/wick/detect"
@@ -177,35 +179,73 @@ func isPairValueKey(k string) bool {
 }
 
 // ProcessJSON parses JSON, redacts string values, and preserves structure.
+// Input with several JSON values one after another gives the redacted values
+// one after another, separated by newlines. Object keys are not changed, so
+// a caller can find a value again by its path. Process also redacts keys.
 func ProcessJSON(input string, detector *detect.Detector, replacer redact.Replacer) (string, []detect.Finding) {
+	out, findings, ok := processJSON(input, detector, replacer, false)
+	if !ok {
+		// Fall back to plaintext if JSON parsing fails.
+		return ProcessPlain(input, detector, replacer)
+	}
+	return out, findings
+}
+
+// processJSON is ProcessJSON without the plain-text fallback. It redacts
+// object keys when keys is set. ok is false when input is not JSON.
+func processJSON(input string, detector *detect.Detector, replacer redact.Replacer, keys bool) (string, []detect.Finding, bool) {
+	var vals []any
 	var data any
 	dec := json.NewDecoder(strings.NewReader(input))
 	dec.UseNumber()
 	if err := dec.Decode(&data); err != nil {
-		// Fall back to plaintext if JSON parsing fails.
-		return ProcessPlain(input, detector, replacer)
+		return "", nil, false
+	}
+	vals = append(vals, data)
+	if dec.More() {
+		stream, err := decodeJSONStream(input)
+		if err != nil {
+			return "", nil, false
+		}
+		vals = stream
 	}
 
 	var allFindings []detect.Finding
-	redacted := walkJSON(data, detector, replacer, &allFindings)
-
 	indent := indentOf(input)
-	var (
-		out []byte
-		err error
-	)
-	if indent == "" {
-		out, err = json.Marshal(redacted)
-	} else {
-		out, err = json.MarshalIndent(redacted, "", indent)
+	outs := make([]string, len(vals))
+	for i, v := range vals {
+		w := jsonWalker{d: detector, replacer: replacer, findings: &allFindings, keys: keys}
+		redacted := w.walk(v, "")
+		var (
+			out []byte
+			err error
+		)
+		if indent == "" {
+			out, err = json.Marshal(redacted)
+		} else {
+			out, err = json.MarshalIndent(redacted, "", indent)
+		}
+		if err != nil {
+			return "", nil, false
+		}
+		outs[i] = string(out)
 	}
-	if err != nil {
-		return ProcessPlain(input, detector, replacer)
-	}
-	return string(out), allFindings
+	return strings.Join(outs, "\n"), allFindings, true
 }
 
-func walkJSON(v any, d *detect.Detector, replacer redact.Replacer, findings *[]detect.Finding) any {
+// jsonWalker redacts decoded JSON values. It redacts object keys when keys is
+// set.
+type jsonWalker struct {
+	d        *detect.Detector
+	replacer redact.Replacer
+	findings *[]detect.Finding
+	keys     bool
+}
+
+// walk redacts v. inherited is the kind of an object that does not name its
+// own, such as an item of a SecretList.
+func (w jsonWalker) walk(v any, inherited string) any {
+	d, replacer, findings := w.d, w.replacer, w.findings
 	switch val := v.(type) {
 	case map[string]any:
 		result := make(map[string]any, len(val))
@@ -213,10 +253,13 @@ func walkJSON(v any, d *detect.Detector, replacer redact.Replacer, findings *[]d
 			s, ok := val[k].(string)
 			return s, ok
 		})
-		kind, _ := val["kind"].(string)
+		kind, ok := val["kind"].(string)
+		if !ok {
+			kind = inherited
+		}
 		for k, child := range val {
 			if payload, ok := child.(map[string]any); ok && isSecretPayload(kind, k) {
-				result[k] = redactSecretPayloadJSON(payload, d, replacer, findings)
+				result[k] = w.secretPayload(payload)
 				continue
 			}
 			// Redact string values with their key as detection context so
@@ -236,13 +279,17 @@ func walkJSON(v any, d *detect.Detector, replacer redact.Replacer, findings *[]d
 				result[k] = s
 				continue
 			}
-			result[k] = walkJSON(child, d, replacer, findings)
+			if arr, ok := child.([]any); ok {
+				result[k] = w.array(k, arr, itemKind(kind, k))
+				continue
+			}
+			result[k] = w.walk(child, "")
 		}
-		return result
+		return w.redactKeys(result)
 	case []any:
 		result := make([]any, len(val))
 		for i, child := range val {
-			result[i] = walkJSON(child, d, replacer, findings)
+			result[i] = w.walk(child, "")
 		}
 		return result
 	case string:
@@ -255,16 +302,82 @@ func walkJSON(v any, d *detect.Detector, replacer redact.Replacer, findings *[]d
 	}
 }
 
-func redactSecretPayloadJSON(payload map[string]any, d *detect.Detector, replacer redact.Replacer, findings *[]detect.Finding) map[string]any {
+// array redacts an array that is the value of key. Its strings get key as
+// detection context, the same as a string value of key. Objects in it get
+// kind as their inherited kind.
+func (w jsonWalker) array(key string, arr []any, kind string) []any {
+	result := make([]any, len(arr))
+	for i, child := range arr {
+		switch c := child.(type) {
+		case string:
+			if red, changed := redactKeyedString(key, c, w.d, w.replacer, w.findings); changed {
+				c = red
+			}
+			result[i] = c
+		case []any:
+			result[i] = w.array(key, c, "")
+		default:
+			result[i] = w.walk(child, kind)
+		}
+	}
+	return result
+}
+
+// redactKeys runs every key of m through the detector when w.keys is set.
+// Two keys that become the same text stay two keys: the later one in sorted
+// order gets a " (n)" suffix.
+func (w jsonWalker) redactKeys(m map[string]any) map[string]any {
+	if !w.keys {
+		return m
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var changed []string
+	renamed := make(map[string]string)
+	for _, k := range keys {
+		if red, ok := redactString(k, w.d, w.replacer, w.findings); ok && red != k {
+			changed = append(changed, k)
+			renamed[k] = red
+		}
+	}
+	if len(changed) == 0 {
+		return m
+	}
+	next := make(map[string]int)
+	for _, k := range changed {
+		child := m[k]
+		delete(m, k)
+		base := renamed[k]
+		name := base
+		if _, taken := m[name]; taken {
+			n := max(next[base], 2)
+			for {
+				name = base + " (" + strconv.Itoa(n) + ")"
+				n++
+				if _, taken := m[name]; !taken {
+					break
+				}
+			}
+			next[base] = n
+		}
+		m[name] = child
+	}
+	return m
+}
+
+func (w jsonWalker) secretPayload(payload map[string]any) map[string]any {
 	result := make(map[string]any, len(payload))
 	for k, child := range payload {
 		if s, ok := child.(string); ok {
-			result[k], _ = redactSecretPayloadValue(s, d, replacer, findings)
+			result[k], _ = redactSecretPayloadValue(s, w.d, w.replacer, w.findings)
 			continue
 		}
-		result[k] = walkJSON(child, d, replacer, findings)
+		result[k] = w.walk(child, "")
 	}
-	return result
+	return w.redactKeys(result)
 }
 
 // indentOf tries to detect the indentation used in the original JSON.
