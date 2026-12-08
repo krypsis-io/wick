@@ -325,7 +325,10 @@ func (r *Responder) buffered(resp *http.Response, upstream io.ReadCloser, s *slo
 	raw, err := io.ReadAll(&meteredReader{src: upstream, slot: s, limit: r.limits.body})
 	_ = upstream.Close()
 	var body []byte
-	if err == nil {
+	if err != nil {
+		// A read error can quote upstream bytes.
+		err = decodeError(err)
+	} else {
 		err = r.limiter.redact(s, len(raw), func() error {
 			var redactErr error
 			body, redactErr = redactBody(bytes.NewReader(raw))
