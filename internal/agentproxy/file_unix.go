@@ -22,10 +22,12 @@ var currentUID = os.Geteuid
 // to other users. A missing file gives an error that matches fs.ErrNotExist.
 func OpenPrivateFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
 	// O_NONBLOCK stops the open from waiting on a FIFO, which then fails
-	// the regular file check.
-	fd, err := unix.Open(path, flag|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, uint32(perm.Perm()))
+	// the regular file check. O_TRUNC waits until the checks pass, so a
+	// rejected file keeps its contents.
+	openFlag := flag&^unix.O_TRUNC | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+	fd, err := unix.Open(path, openFlag, uint32(perm.Perm()))
 	for errors.Is(err, unix.EINTR) {
-		fd, err = unix.Open(path, flag|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, uint32(perm.Perm()))
+		fd, err = unix.Open(path, openFlag, uint32(perm.Perm()))
 	}
 	if err != nil {
 		// With O_NOFOLLOW, FreeBSD gives EMLINK for a symbolic link and
@@ -38,6 +40,12 @@ func OpenPrivateFile(path string, flag int, perm fs.FileMode) (*os.File, error) 
 	if err := checkPrivateFile(fd); err != nil {
 		_ = unix.Close(fd)
 		return nil, err
+	}
+	if flag&unix.O_TRUNC != 0 && flag&unix.O_ACCMODE != unix.O_RDONLY {
+		if err := unix.Ftruncate(fd, 0); err != nil {
+			_ = unix.Close(fd)
+			return nil, &fs.PathError{Op: "truncate", Path: path, Err: err}
+		}
 	}
 	if err := unix.SetNonblock(fd, false); err != nil {
 		_ = unix.Close(fd)

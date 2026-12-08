@@ -86,3 +86,33 @@ func TestOpenPrivateFileDoesNotFollowALink(t *testing.T) {
 		t.Error("OpenPrivateFile created the target of a symbolic link")
 	}
 }
+
+func TestOpenPrivateFileTruncatesOnlyAPrivateFile(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "shared")
+	writeFile(t, shared, "kept\n")
+	if err := os.Chmod(shared, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := OpenPrivateFile(shared, os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
+		_ = f.Close()
+		t.Fatal("OpenPrivateFile opened a file that other users can write")
+	}
+	if got, err := os.ReadFile(shared); err != nil || string(got) != "kept\n" {
+		t.Errorf("rejected file = %q, %v; want the contents kept", got, err)
+	}
+
+	private := filepath.Join(dir, "private")
+	writeFile(t, private, "old\n")
+	if err := os.Chmod(private, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenPrivateFile(private, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if got, err := os.ReadFile(private); err != nil || len(got) != 0 {
+		t.Errorf("private file = %q, %v; want it truncated", got, err)
+	}
+}
