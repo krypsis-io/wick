@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -105,6 +106,12 @@ func (d *Detector) Detect(input string) []Finding {
 // Returned findings have Start/End as byte offsets within the full input string.
 func (d *Detector) DetectMultiline(input string) []Finding {
 	lower := strings.ToLower(input)
+	var newlines []int
+	for i := range len(input) {
+		if input[i] == '\n' {
+			newlines = append(newlines, i)
+		}
+	}
 	var all []Finding
 	for i := range d.secretRules {
 		rule := &d.secretRules[i]
@@ -123,16 +130,32 @@ func (d *Detector) DetectMultiline(input string) []Finding {
 				continue
 			}
 		}
+		lineAllows, matchAllows := splitLineAllowlists(rule.Allowlists)
+		cachedLineStart, cachedLineAllowed := -1, false
 		matches := rule.Regex.FindAllStringSubmatchIndex(input, -1)
 		for _, match := range matches {
-			matchStart := match[0]
-			lineNum := strings.Count(input[:matchStart], "\n") + 1
-			// Pass only the matched line as lineContext so allowlist rules with
-			// RegexTarget == "line" match against the relevant line, not the full input.
-			lineContext := extractLine(input, matchStart)
-			if f, ok := resolveMatch(rule, input, lineContext, match, lineNum); ok {
-				all = append(all, f)
+			start, end, ok := secretSpan(rule, input, match)
+			if !ok {
+				continue
 			}
+			// Allowlists with RegexTarget == "line" see only the line that
+			// holds the start of the match, not the full input.
+			n := sort.SearchInts(newlines, match[0])
+			lineStart, lineEnd := 0, len(input)
+			if n > 0 {
+				lineStart = newlines[n-1] + 1
+			}
+			if n < len(newlines) {
+				lineEnd = newlines[n]
+			}
+			if lineStart != cachedLineStart {
+				cachedLineStart = lineStart
+				cachedLineAllowed = isAllowed(lineAllows, input[lineStart:lineEnd], "", "")
+			}
+			if cachedLineAllowed || isAllowed(matchAllows, "", input[match[0]:match[1]], input[start:end]) {
+				continue
+			}
+			all = append(all, secretFinding(rule, input, start, end, n+1))
 		}
 	}
 	return dedupeIdenticalSpans(d.filterAllowed(all))
@@ -180,24 +203,47 @@ func dedupePriority(f Finding) int {
 	}
 }
 
-// extractLine returns the single line within s that contains byte position pos.
-func extractLine(s string, pos int) string {
-	start := strings.LastIndex(s[:pos], "\n") + 1 // 0 when no prior newline
-	rest := s[start:]
-	if nl := strings.Index(rest, "\n"); nl >= 0 {
-		return rest[:nl]
+// splitLineAllowlists splits allows into the regex parts of allowlists with
+// RegexTarget == "line" and everything else, so that the line part can be
+// evaluated once per line. isAllowed ORs the regex part and the stopword part
+// of each allowlist, so isAllowed(line) || isAllowed(rest) equals
+// isAllowed(allows).
+func splitLineAllowlists(allows []compiledAllow) (line, rest []compiledAllow) {
+	for _, a := range allows {
+		if a.RegexTarget != "line" {
+			rest = append(rest, a)
+			continue
+		}
+		lineOnly, stopOnly := a, a
+		lineOnly.StopWords = nil
+		stopOnly.Regexes = nil
+		line = append(line, lineOnly)
+		if len(stopOnly.StopWords) > 0 {
+			rest = append(rest, stopOnly)
+		}
 	}
-	return rest
+	return line, rest
 }
 
 // resolveMatch validates a regex submatch against entropy and allowlist rules and
 // returns a Finding if the match is accepted.
 //
-// text is the string being matched (a single line for per-line rules, the full input
-// for multiline rules). lineContext is passed to isAllowed for rules with
-// RegexTarget == "line": for per-line calls text == lineContext; for full-input calls
-// pass the specific matched line via extractLine so the allowlist sees the right scope.
+// text is the string being matched and lineContext is passed to isAllowed for
+// rules with RegexTarget == "line".
 func resolveMatch(rule *SecretRule, text, lineContext string, match []int, lineNum int) (Finding, bool) {
+	start, end, ok := secretSpan(rule, text, match)
+	if !ok {
+		return Finding{}, false
+	}
+	if isAllowed(rule.Allowlists, lineContext, text[match[0]:match[1]], text[start:end]) {
+		return Finding{}, false
+	}
+	return secretFinding(rule, text, start, end, lineNum), true
+}
+
+// secretSpan returns the byte range of the secret in a regex submatch and
+// reports whether it passes the rule's entropy check.
+func secretSpan(rule *SecretRule, text string, match []int) (start, end int, ok bool) {
 	// Mirror gitleaks: the secret is the configured secretGroup, or the first
 	// non-empty capture group when secretGroup is unset, or the full match when
 	// no capture group applies. Entropy and stopword checks run against the
@@ -210,7 +256,7 @@ func resolveMatch(rule *SecretRule, text, lineContext string, match []int, lineN
 		// falling back to the full match.
 		si := rule.SecretGroup * 2
 		if si+1 >= len(match) || match[si] < 0 || match[si] >= match[si+1] {
-			return Finding{}, false
+			return 0, 0, false
 		}
 		startIdx, endIdx = si, si+1
 	} else {
@@ -223,22 +269,20 @@ func resolveMatch(rule *SecretRule, text, lineContext string, match []int, lineN
 			}
 		}
 	}
-	start := match[startIdx]
-	end := match[endIdx]
-	value := text[start:end]
-	fullMatch := text[match[0]:match[1]]
-	if rule.Entropy > 0 && shannonEntropy(value) < rule.Entropy {
-		return Finding{}, false
+	start, end = match[startIdx], match[endIdx]
+	if rule.Entropy > 0 && shannonEntropy(text[start:end]) < rule.Entropy {
+		return 0, 0, false
 	}
-	if isAllowed(rule.Allowlists, lineContext, fullMatch, value) {
-		return Finding{}, false
-	}
+	return start, end, true
+}
+
+func secretFinding(rule *SecretRule, text string, start, end, lineNum int) Finding {
 	return Finding{
 		Category: "secret",
 		RuleID:   rule.ID,
-		Value:    value,
+		Value:    text[start:end],
 		Start:    start,
 		End:      end,
 		Line:     lineNum,
-	}, true
+	}
 }

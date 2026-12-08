@@ -31,7 +31,13 @@ var piiPatterns = []piiPattern{
 		// In scheme://user:pass@host the "pass@host" part is URL userinfo,
 		// not an address. Matching it would redact the host along with the
 		// password; the url-credentials rule redacts just the password.
-		InContext: func(before, _ string) bool { return !urlUserinfoPrefix.MatchString(before) },
+		InContext: func(before, _ string) bool {
+			// No part of urlUserinfoPrefix matches whitespace (\s is
+			// [\t\n\f\r ] in RE2) or '@', so a match lies after the last
+			// such byte. Cutting there keeps the check linear in line length.
+			before = before[strings.LastIndexAny(before, " \t\n\f\r@")+1:]
+			return !urlUserinfoPrefix.MatchString(before)
+		},
 	},
 	{
 		ID: "ipv4",

@@ -1,6 +1,7 @@
 package format
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/krypsis-io/wick/detect"
@@ -46,29 +47,37 @@ func redactMultiline(input string, detector *detect.Detector, replacer redact.Re
 		return input, nil
 	}
 	working := redact.Redact(input, found, replacer)
+	toLineOffsets(input, found)
+	return working, found
+}
+
+// toLineOffsets converts findings from DetectMultiline on input to per-line
+// coordinates in place.
+func toLineOffsets(input string, found []detect.Finding) {
+	var newlines []int
+	for i := range len(input) {
+		if input[i] == '\n' {
+			newlines = append(newlines, i)
+		}
+	}
 	for i, f := range found {
-		lineStart := lineStartOffset(input, f.Line)
+		// Start is relative to line f.Line, which holds the start of the
+		// match. End is clamped to the line that holds the secret, which a
+		// capture group can put on a later line.
+		lineStart := 0
+		if f.Line > 1 {
+			lineStart = len(input)
+			if f.Line-2 < len(newlines) {
+				lineStart = newlines[f.Line-2] + 1
+			}
+		}
 		absStart, absEnd := f.Start, f.End
 		lineEnd := len(input)
-		if nl := strings.Index(input[absStart:], "\n"); nl >= 0 {
-			lineEnd = absStart + nl
+		if n := sort.SearchInts(newlines, absStart); n < len(newlines) {
+			lineEnd = newlines[n]
 		}
 		f.Start = absStart - lineStart
 		f.End = min(absEnd, lineEnd) - lineStart
 		found[i] = f
 	}
-	return working, found
-}
-
-// lineStartOffset returns the byte offset of the start of the given 1-based line in s.
-func lineStartOffset(s string, line int) int {
-	off := 0
-	for l := 1; l < line; l++ {
-		nl := strings.Index(s[off:], "\n")
-		if nl < 0 {
-			return len(s)
-		}
-		off += nl + 1
-	}
-	return off
 }
