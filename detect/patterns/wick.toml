@@ -107,7 +107,7 @@ regexes = [
 [[rules]]
 id = "authorization-header"
 description = "Credential in an Authorization or Proxy-Authorization header (Bearer, Basic, Token, ...). Only the credential is captured, so the scheme stays readable. Covers raw headers, curl -v output, and header values inside logfmt, JSON, and Go header dumps."
-regex = '''(?i)\b(?:proxy-)?authorization\\?["']?[ \t]{0,3}(?:=>|:=|=|:)[ \t]{0,32}\\?["']?\[?(?:bearer|basic|token|bot|jwt|oauth|apikey|api-key|key|ssws|sso-key|splunk|negotiate|ntlm)(?:[ \t]+|=)([^\s"'\x60\\,;\[\]<>(){}]{8,})'''
+regex = '''(?i)\b(?:proxy-)?authorization\\?["']?[ \t]{0,3}(?:=>|:=|=|:)[ \t]{0,32}\[?[ \t]*\\?["']?\[?(?:bearer|basic|token|bot|jwt|oauth|apikey|api-key|key|ssws|sso-key|splunk|negotiate|ntlm)(?:[ \t]+|=)([^\s"'\x60\\,;\[\]<>(){}]{8,})'''
 keywords = ["authorization"]
 [[rules.allowlists]]
 description = "Placeholders, references, prose words, and wick's own replacement markers"
@@ -121,7 +121,7 @@ regexes = [
 [[rules]]
 id = "api-key-header"
 description = "Value of an API key or token header (X-Api-Key, Api-Key, X-Auth-Token, X-Access-Token, Private-Token, X-Vault-Token, ...). No entropy threshold."
-regex = '''(?i)\b(?:api-?key|api-?token|auth-?token|access-?token|private-token|session-token|security-token|subscription-key|vault-token|consul-token|nomad-token)\\?["']?[ \t]{0,3}(?:=>|:=|=|:)[ \t]{0,32}\\?["']?\[?([^\s"'\x60\\,;\[\]<>(){}]{8,})'''
+regex = '''(?i)\b(?:api-?key|api-?token|auth-?token|access-?token|private-token|session-token|security-token|subscription-key|vault-token|consul-token|nomad-token)\\?["']?[ \t]{0,3}(?:=>|:=|=|:)[ \t]{0,32}\[?[ \t]*\\?["']?\[?([^\s"'\x60\\,;\[\]<>(){}]{8,})'''
 keywords = ["key", "token"]
 [[rules.allowlists]]
 description = "Placeholders, references, prose words, and wick's own replacement markers"

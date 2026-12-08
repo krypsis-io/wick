@@ -95,6 +95,7 @@ func (d *Detector) Detect(input string) []Finding {
 		lineNum := i + 1
 		all = append(all, matchSecretRules(d.secretRules, line, lineNum)...)
 		all = append(all, d.matchCookies(line, lineNum)...)
+		all = append(all, d.matchHeaderLists(line, lineNum)...)
 		all = append(all, matchPII(line, lineNum, d.disabled)...)
 		all = append(all, matchCustom(d.customPatterns, line, lineNum)...)
 	}
@@ -231,6 +232,9 @@ func resolveMatch(rule *SecretRule, text, lineContext string, match []int, lineN
 		return Finding{}, false
 	}
 	if isAllowed(rule.Allowlists, lineContext, fullMatch, value) {
+		return Finding{}, false
+	}
+	if isHeaderMarker(rule.ID, text, start, end) {
 		return Finding{}, false
 	}
 	return Finding{
