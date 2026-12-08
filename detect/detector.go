@@ -96,6 +96,7 @@ func (d *Detector) Detect(input string) []Finding {
 		lineNum := i + 1
 		all = append(all, matchSecretRules(d.secretRules, line, lineNum)...)
 		all = append(all, d.matchCookies(line, lineNum)...)
+		all = append(all, d.matchHeaderLists(line, lineNum)...)
 		all = append(all, matchPII(line, lineNum, d.disabled)...)
 		all = append(all, matchCustom(d.customPatterns, line, lineNum)...)
 	}
@@ -242,7 +243,7 @@ func resolveMatch(rule *SecretRule, text, lineContext string, match []int, lineN
 }
 
 // secretSpan returns the byte range of the secret in a regex submatch and
-// reports whether it passes the rule's entropy check.
+// reports whether it passes the rule's entropy and replacement-marker checks.
 func secretSpan(rule *SecretRule, text string, match []int) (start, end int, ok bool) {
 	// Mirror gitleaks: the secret is the configured secretGroup, or the first
 	// non-empty capture group when secretGroup is unset, or the full match when
@@ -271,6 +272,9 @@ func secretSpan(rule *SecretRule, text string, match []int) (start, end int, ok 
 	}
 	start, end = match[startIdx], match[endIdx]
 	if rule.Entropy > 0 && shannonEntropy(text[start:end]) < rule.Entropy {
+		return 0, 0, false
+	}
+	if isHeaderMarker(rule.ID, text, start, end) {
 		return 0, 0, false
 	}
 	return start, end, true

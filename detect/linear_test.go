@@ -3,6 +3,7 @@ package detect
 import (
 	"math/rand"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -124,39 +125,42 @@ func detectMultilineReference(d *Detector, input string) []Finding {
 	return dedupeIdenticalSpans(d.filterAllowed(all))
 }
 
-// lineAllowRules are multiline rules whose allowlists target the line, the
-// match and the secret, with and without stopwords. The secret group of
-// "split-pair" can start on a later line than the match.
+// lineAllowRules are multiline rules. The secret group of "split-pair" can
+// start on a later line than the match. "api-key-header" uses a header rule
+// ID, so the replacement-marker check applies to it.
 const lineAllowRules = `
 [[rules]]
 id = "split-pair"
 regex = '''pair\s*=\s*([a-z0-9]+)\s+([a-z0-9]{4,})'''
 secretGroup = 2
-[[rules.allowlists]]
-regexTarget = "line"
-regexes = ['''skip''', '''#''']
-stopwords = ["zz"]
-[[rules.allowlists]]
-regexTarget = "line"
-condition = "AND"
-regexes = ['''both''', '''pair''']
 
 [[rules]]
 id = "token-item"
 regex = '''tok\s*=\s*([a-z0-9]{3,})'''
-[[rules.allowlists]]
-regexTarget = "line"
-regexes = ['''(?i)no+pe''']
-[[rules.allowlists]]
-regexTarget = "match"
-regexes = ['''tok = ''']
-[[rules.allowlists]]
-stopwords = ["qq"]
-[[rules.allowlists]]
-regexTarget = "line"
-condition = "AND"
-stopwords = ["xy"]
+
+[[rules]]
+id = "api-key-header"
+regex = '''hdr\s*=\s*\[?([A-Za-z0-9_-]{3,})'''
 `
+
+// lineAllows are allowlists that target the line, the match and the secret,
+// with and without stopwords. Rule files cannot produce line-target
+// allowlists, so they are set on the compiled rules directly.
+func lineAllows() map[string][]compiledAllow {
+	re := regexp.MustCompile
+	return map[string][]compiledAllow{
+		"split-pair": {
+			{RegexTarget: "line", Regexes: []*regexp.Regexp{re(`skip`), re(`#`)}, StopWords: []string{"zz"}},
+			{RegexTarget: "line", Condition: "AND", Regexes: []*regexp.Regexp{re(`both`), re(`pair`)}},
+		},
+		"token-item": {
+			{RegexTarget: "line", Regexes: []*regexp.Regexp{re(`(?i)no+pe`)}},
+			{RegexTarget: "match", Regexes: []*regexp.Regexp{re(`tok = `)}},
+			{StopWords: []string{"qq"}},
+			{RegexTarget: "line", Condition: "AND", StopWords: []string{"xy"}},
+		},
+	}
+}
 
 func lineAllowDetector(t *testing.T, withEmbedded bool) *Detector {
 	t.Helper()
@@ -171,6 +175,13 @@ func lineAllowDetector(t *testing.T, withEmbedded bool) *Detector {
 	if err != nil {
 		t.Fatal(err)
 	}
+	allows := lineAllows()
+	for i := range extra {
+		if !extra[i].Multiline {
+			t.Fatalf("rule %s is not multiline", extra[i].ID)
+		}
+		extra[i].Allowlists = allows[extra[i].ID]
+	}
 	d.secretRules = append(d.secretRules, extra...)
 	return d
 }
@@ -181,7 +192,7 @@ func TestDetectMultiline_SameAsFullRescan(t *testing.T) {
 		"\n", "\n", " ", "\t", "=", " = ", "pair", "tok", "skip", "#", "both",
 		"nope", "zz", "qq", "xy", "token", "secret", "password", "key", ": ",
 		"-----BEGIN RSA PRIVATE KEY-----\n", "\n-----END RSA PRIVATE KEY-----",
-		"\"", "'",
+		"\"", "'", "hdr", "[", "]", "[API-KEY-HEADER-1]", "[TOKEN-ITEM:0a1b]",
 	}
 	randInput := func() string {
 		var b strings.Builder
@@ -193,6 +204,22 @@ func TestDetectMultiline_SameAsFullRescan(t *testing.T) {
 			}
 		}
 		return b.String()
+	}
+	d := lineAllowDetector(t, false)
+	for input, want := range map[string]int{
+		"hdr = abcdef":             1,
+		"hdr = [API-KEY-HEADER-1]": 0,
+		"tok = abc9":               0,
+		"tok=abc9":                 1,
+		"tok=abc9 nooope":          0,
+		"x\ntok=abc9 skip":         1,
+		"x\npair=a1\nb2c3 skip":    1,
+		"x\npair=a1 skip\nb2c3":    0,
+		"pair=a1 b2zz":             0,
+	} {
+		if got := d.DetectMultiline(input); len(got) != want {
+			t.Errorf("DetectMultiline(%q) = %+v, want %d findings", input, got, want)
+		}
 	}
 	for _, tc := range []struct {
 		withEmbedded bool
@@ -207,7 +234,7 @@ func TestDetectMultiline_SameAsFullRescan(t *testing.T) {
 				t.Fatalf("DetectMultiline(%q)\n got  %+v\n want %+v", input, got, want)
 			}
 			found += len(got)
-			if strings.Contains(input, "tok") || strings.Contains(input, "pair") {
+			if strings.Contains(input, "tok") || strings.Contains(input, "pair") || strings.Contains(input, "hdr") {
 				ruleHits++
 			}
 		}
