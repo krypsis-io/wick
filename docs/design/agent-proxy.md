@@ -93,6 +93,8 @@ Code goes in `internal/agentproxy`, with one file for each part: session, reques
 - The proxy runs in the `wick` process. It listens on `127.0.0.1` on a random port.
 - Each session has its own CA and bearer token. The derived kubeconfig holds both. A request without the token gets 401, so a local process that cannot read the derived kubeconfig cannot use the session. A process that runs as the same OS user can read that file and use the token.
 - When the session ends, the token and CA stop working.
+- The listener accepts at most 256 connections at the same time. A connection over the cap waits in the accept queue until another connection closes.
+- A connection with no request in progress closes after 2 minutes. The idle timeout applies between requests, so it does not end a watch or a log follow. client-go closes its own idle connections after 90 seconds, so the client usually closes first. The 10-second header timeout also limits the TLS handshake.
 
 ### Upstream
 
@@ -116,6 +118,7 @@ Code goes in `internal/agentproxy`, with one file for each part: session, reques
 - The proxy has no discovery client, so the policy holds a fixed list of the built-in cluster-scoped resources. A resource that is not in the list counts as namespaced. A cluster-scoped custom resource therefore returns 403 while the policy limits namespaces.
 - While the policy limits namespaces, a list or watch of `namespaces` returns 403, because the response holds the namespaces outside the limit. A get of a permitted namespace passes.
 - The policy file is `~/.config/wick/agent-policy.yaml`, next to the global `config.yaml`. The proxy never reads it from the working directory. An agent can edit files in the repository it works in. A missing file gives the built-in policy. A file that the proxy cannot read or parse stops the session, and so does a file with an unknown key.
+- The proxy opens the policy file once and does all checks on that descriptor. The file must not be a symbolic link and must be a regular file. On Unix, it must belong to the user or to root, and the group and other users must not have write permission. The proxy reads and hashes the file through the same descriptor. On Windows, the proxy checks for a symbolic link before the open, and checks for a regular file on the descriptor.
 - `wick proxy --explain` prints the effective policy from the same table that the proxy uses.
 
 The policy file has these keys:
@@ -188,12 +191,22 @@ Structural rules run first. The detector then runs on all remaining strings, thr
 | Regular requests in flight | 32 |
 | Watches and log follows in flight | 64, separate from regular requests |
 | Total in-flight response bytes | 128 MiB of upstream body, for buffered JSON bodies and watch streams only |
+| Redaction time | 10 seconds plus 5 seconds for each MiB of input, for each body, watch event and log line |
+| Redactions past their time limit that still run | 4 |
+| Session connections | 256 |
+| Idle connection | 2 minutes |
 
 The in-flight byte counter covers the JSON bodies that the proxy reads whole, and the watch bytes that the proxy has read from the upstream but the agent does not have yet, including an event that is not complete. Pod logs and `/healthz` bodies do not count toward it. It is not a cap on all upstream body bytes.
 
 Over a request limit, the proxy returns 429. A body over the body limit returns 502. Watches and log follows hold a slot for their whole life, so a separate cap keeps short reads working. The values are estimates. Running out of memory ends the session, which fails closed.
 
 The request limits count responses in progress, from the moment the upstream headers arrive until the agent has the body.
+
+A redaction that does not finish in time fails closed. A buffered body returns 502. A watch ends with one `ERROR` event. A log stream ends with the line `[wick: the log stream was stopped: the redaction did not finish in time]`. The agent never receives the input of that redaction. The time limit starts when the input is in memory, so a slow API server does not count toward it. `/healthz` bodies and the text of proxy errors are small and have no time limit.
+
+Go cannot stop a regular expression match, so a redaction past its time limit runs to its end. It keeps its response slot and its in-flight bytes until then. While 4 such redactions run, a new response returns 429, and a watch or log stream that needs a redaction ends as above.
+
+`BenchmarkList10k` redacts about 1.5 MB per second on an Apple M1 Max. At that rate, a 29 MiB list takes about 21 seconds of its 157-second limit, and a 64 MiB body takes about 46 seconds of its 330-second limit. A 1 MiB log line has 15 seconds.
 
 The in-flight limit comes from a benchmark with a list of 10k items (5000 pods and 5000 Secrets, 29 MiB). The proxy redacts list items one at a time. The benchmark samples the heap of the whole test process for this one workload, and the peak was about 9 times the body size. Scaled to 128 MiB of bodies in flight, that gives about 1.2 GiB. This figure is an estimate from the benchmark, not a measured limit on the memory of the response stage.
 
@@ -205,8 +218,9 @@ The in-flight limit comes from a benchmark with a list of 10k items (5000 pods a
 - At start, `wick` warns on stderr if the identity can read Secrets cluster-wide or is cluster-admin. The check uses raw JSON requests. The warning does not block.
 - The agent stays in the process group of `wick`. A child in its own group stopped with SIGTTIN when it read from the terminal. Ctrl-C reaches both processes, and `wick` waits for the agent. `SIGTERM` and `SIGHUP` sent to `wick` go to the agent.
 - `wick run` exits with the agent's exit code. Failures in `wick` exit 2 with a `wick:` line on stderr. If the proxy stops, `wick` ends the agent and exits 2. Processes that the agent started lose access through the dead port.
-- `--audit FILE` writes one JSON line for each request, with no values. The first line records the SHA-256 hash of the policy file in use.
+- `--audit FILE` writes one JSON line for each request, with no values. The first line records the SHA-256 hash of the policy file in use. `wick` opens the file without following a symbolic link and creates it with mode 0600. On Unix, the file must be a regular file of the user, and the group and other users must not have write permission. Otherwise `wick` exits 2 before the agent starts. A device such as `/dev/stderr` is not a regular file.
 - When the agent exits, `wick run` prints the request, denied and redacted counts on stderr. With 0 requests, it prints a notice that the agent did not use the proxy and may have used the real kubeconfig.
+- `wick run` removes `WICK_KEY` from the environment of the agent.
 - `KUBECACHEDIR` points at a session directory that `wick` removes at exit. kubectl support for this variable is not yet tested.
 - The stderr of a kubeconfig exec plugin goes to the stderr of `wick` unchanged, because login prompts need it. The identity check runs before the agent starts, so a login prompt at start does not compete with the agent for the terminal. The start waits for the identity check for at most 2 minutes, or until a signal arrives, and then exits 2. client-go runs the plugin without a context, so `wick` cannot stop it. A Ctrl-C from the terminal reaches the plugin too, because it is in the same process group. Otherwise the plugin runs until it exits.
 - `wick run` and `wick proxy` drop all client-go log output. After an upstream 401, client-go logs the error of the credential refresh, and that error can quote the output of an exec plugin. The proxy already reports upstream failures to the agent with fixed or redacted text.

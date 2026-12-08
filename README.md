@@ -135,12 +135,12 @@ wick proxy --context staging
 | Option | What it does |
 |---|---|
 | `--kubeconfig`, `--context`, `--cluster`, `--user` | Select the kubeconfig, context, cluster and user, as in `kubectl`. |
-| `--audit <file>` | Appends one JSON line for each request to the file. The lines contain no values. |
+| `--audit <file>` | Appends one JSON line for each request to the file. The lines contain no values. The file must be a regular file of your user, not a symbolic link, and other users must not have write permission. |
 | `--tokenize` | Replaces each value with a stable token, such as `[EMAIL-1]`, instead of `[REDACTED]`. The token map stays in memory. |
-| `--save-tokens <file>` | With `--tokenize`, saves the token map to an encrypted file when the session ends. The key comes from `WICK_KEY` or the system keychain, as for `wick --tokenize`. |
+| `--save-tokens <file>` | With `--tokenize`, saves the token map to an encrypted file when the session ends. The key comes from the system keychain only. `wick run` does not pass `WICK_KEY` to the agent. |
 | `--explain` | `wick proxy` only. Prints the agent policy and exits. |
 
-The agent policy is in `~/.config/wick/agent-policy.yaml`. The proxy does not read a policy file from the working directory. Without the file, the proxy uses the built-in policy. Run `wick proxy --explain` to see the policy that applies.
+The agent policy is in `~/.config/wick/agent-policy.yaml`. The proxy does not read a policy file from the working directory. The file must be a regular file of your user or of root, not a symbolic link, and other users must not have write permission. Without the file, the proxy uses the built-in policy. Run `wick proxy --explain` to see the policy that applies.
 
 `wick run` and `wick proxy` do not support Windows.
 

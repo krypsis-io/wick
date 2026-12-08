@@ -429,8 +429,8 @@ func TestAuditFile(t *testing.T) {
 func TestSessionEnvAndCleanup(t *testing.T) {
 	kubeconfig, _ := testCluster(t)
 	a := startTestSession(t, proxyFlags{kubeconfig: kubeconfig, context: testContext})
-	env := a.env([]string{"PATH=/bin", "KUBECONFIG=/real/config", "KUBECACHEDIR=/real/cache", "KUBECONFIGX=keep"})
-	want := []string{"PATH=/bin", "KUBECONFIGX=keep", "KUBECONFIG=" + a.kubeconfig, "KUBECACHEDIR=" + a.cacheDir}
+	env := a.env([]string{"PATH=/bin", "KUBECONFIG=/real/config", keyEnv + "=" + mustKey(t), "KUBECACHEDIR=/real/cache", "KUBECONFIGX=keep", keyEnv + "X=keep"})
+	want := []string{"PATH=/bin", "KUBECONFIGX=keep", keyEnv + "X=keep", "KUBECONFIG=" + a.kubeconfig, "KUBECACHEDIR=" + a.cacheDir}
 	if strings.Join(env, "\n") != strings.Join(want, "\n") {
 		t.Errorf("env = %q, want %q", env, want)
 	}

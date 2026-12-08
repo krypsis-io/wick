@@ -136,7 +136,10 @@ func wantOK(t *testing.T, got result) {
 }
 
 func TestDefaultLimitsMatchDesign(t *testing.T) {
-	want := limits{body: 64 << 20, event: 8 << 20, inFlight: 128 << 20, regular: 32, streams: 64}
+	want := limits{
+		body: 64 << 20, event: 8 << 20, inFlight: 128 << 20, regular: 32, streams: 64,
+		redactBase: 10 * time.Second, redactPerMiB: 5 * time.Second, abandoned: 4,
+	}
 	if got := defaultLimits(); got != want {
 		t.Errorf("default limits = %+v, want %+v", got, want)
 	}

@@ -101,6 +101,12 @@ func (r *Responder) Handle(req *Request, resp *http.Response) error {
 		tooManyRequests(resp, head)
 		return nil
 	}
+	if r.limiter.busy() {
+		_ = upstream.Close()
+		s.release()
+		tooManyRequests(resp, head)
+		return nil
+	}
 	fail = func(err error) error {
 		_ = upstream.Close()
 		s.release()
@@ -125,7 +131,16 @@ func (r *Responder) Handle(req *Request, resp *http.Response) error {
 		}
 	}
 	if IsPodLog(req) {
-		return r.podLog(resp, from, upstream, s, fail, red.text)
+		return r.podLog(resp, from, upstream, s, fail, func(text string) (string, error) {
+			var out string
+			if err := r.limiter.redact(s, len(text), func() error {
+				out = red.text(text)
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			return out, nil
+		})
 	}
 
 	secret := req.IsResource && req.Resource == "secrets"
@@ -145,7 +160,7 @@ func (r *Responder) Handle(req *Request, resp *http.Response) error {
 		return fail(errContentType)
 	}
 	if req.Verb == "watch" && resp.StatusCode == http.StatusOK {
-		resp.Body = newWatchBody(upstream, red, secret, s, r.limits.event)
+		resp.Body = newWatchBody(upstream, red, secret, s, r.limits.event, r.limiter)
 		resp.ContentLength = -1
 		setBodyHeaders(resp.Header, contentType)
 		return nil
@@ -305,9 +320,19 @@ func (r *Responder) buffered(resp *http.Response, upstream io.ReadCloser, s *slo
 	if resp.ContentLength > r.limits.body {
 		return fail(errBodyTooLarge)
 	}
-	body, err := redactBody(&meteredReader{src: upstream, slot: s, limit: r.limits.body})
+	// The deadline of the redaction starts when the whole body is here, so
+	// a slow upstream does not count toward it.
+	raw, err := io.ReadAll(&meteredReader{src: upstream, slot: s, limit: r.limits.body})
 	_ = upstream.Close()
-	if errors.Is(err, errInFlightBytes) {
+	var body []byte
+	if err == nil {
+		err = r.limiter.redact(s, len(raw), func() error {
+			var redactErr error
+			body, redactErr = redactBody(bytes.NewReader(raw))
+			return redactErr
+		})
+	}
+	if errors.Is(err, errInFlightBytes) || errors.Is(err, errRedactBusy) {
 		s.release()
 		tooManyRequests(resp, false)
 		return nil
@@ -341,7 +366,7 @@ func (r *Responder) healthz(resp *http.Response, from http.Header, upstream io.R
 
 // podLog gives the agent the pod log through RedactLogStream. An error on a
 // log request is a one-line JSON Status, and keeps its JSON content type.
-func (r *Responder) podLog(resp *http.Response, from http.Header, upstream io.ReadCloser, s *slot, fail func(error) error, redactText func(string) string) error {
+func (r *Responder) podLog(resp *http.Response, from http.Header, upstream io.ReadCloser, s *slot, fail func(error) error, redactText func(string) (string, error)) error {
 	contentType := "text/plain"
 	if _, ok := jsonContentType(from); ok {
 		contentType = "application/json"
@@ -352,7 +377,7 @@ func (r *Responder) podLog(resp *http.Response, from http.Header, upstream io.Re
 		return fail(errors.New("the pod log response has no request"))
 	}
 	resp.Body = &slotCloser{ReadCloser: upstream, slot: s}
-	if err := RedactLogStream(resp, resp.Request.URL.Query(), redactText); err != nil {
+	if err := redactLogStream(resp, resp.Request.URL.Query(), redactText); err != nil {
 		return fail(err)
 	}
 	setBodyHeaders(resp.Header, contentType)
