@@ -15,6 +15,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -429,10 +431,18 @@ func TestAuditFile(t *testing.T) {
 func TestSessionEnvAndCleanup(t *testing.T) {
 	kubeconfig, _ := testCluster(t)
 	a := startTestSession(t, proxyFlags{kubeconfig: kubeconfig, context: testContext})
-	env := a.env([]string{"PATH=/bin", "KUBECONFIG=/real/config", "KUBECACHEDIR=/real/cache", "KUBECONFIGX=keep"})
-	want := []string{"PATH=/bin", "KUBECONFIGX=keep", "KUBECONFIG=" + a.kubeconfig, "KUBECACHEDIR=" + a.cacheDir}
+	env := a.env([]string{"PATH=/bin", "KUBECONFIG=/real/config", keyEnv + "=" + mustKey(t), "KUBECACHEDIR=/real/cache", "KUBECONFIGX=keep", keyEnv + "X=keep"})
+	want := []string{"PATH=/bin", "KUBECONFIGX=keep", keyEnv + "X=keep", "KUBECONFIG=" + a.kubeconfig, "KUBECACHEDIR=" + a.cacheDir}
 	if strings.Join(env, "\n") != strings.Join(want, "\n") {
 		t.Errorf("env = %q, want %q", env, want)
+	}
+	mixed := []string{"Wick_Key=" + mustKey(t), "KubeConfig=/real/config"}
+	want = []string{"KUBECONFIG=" + a.kubeconfig, "KUBECACHEDIR=" + a.cacheDir}
+	if runtime.GOOS != "windows" {
+		want = append(slices.Clone(mixed), want...)
+	}
+	if env := a.env(mixed); !slices.Equal(env, want) {
+		t.Errorf("env with mixed-case names = %q, want %q", env, want)
 	}
 	if err := a.close(); err != nil {
 		t.Fatal(err)

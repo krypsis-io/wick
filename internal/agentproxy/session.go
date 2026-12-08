@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/netutil"
 )
 
 // Decision is the answer of the policy stage for one request. The zero value
@@ -78,6 +80,16 @@ type Session struct {
 
 const certLifetime = 7 * 24 * time.Hour
 
+// The limits of the session listener. The idle timeout applies between
+// requests on a connection, so it does not end a watch or a log follow. It is
+// longer than the 90 second idle timeout of client-go, so the client usually
+// closes an idle connection first. A connection over the cap waits in the
+// accept queue until another connection closes.
+var (
+	sessionIdleTimeout = 2 * time.Minute
+	maxSessionConns    = 256
+)
+
 // New starts a session on a random port of 127.0.0.1.
 func New(cfg Config) (*Session, error) {
 	switch {
@@ -105,6 +117,7 @@ func New(cfg Config) (*Session, error) {
 		return nil, err
 	}
 
+	listener = netutil.LimitListener(listener, maxSessionConns)
 	s := &Session{
 		cfg:      cfg,
 		listener: listener,
@@ -126,6 +139,7 @@ func New(cfg Config) (*Session, error) {
 	s.server = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       sessionIdleTimeout,
 		ErrorLog:          discard,
 		TLSConfig: &tls.Config{
 			Certificates: []tls.Certificate{serverCert},

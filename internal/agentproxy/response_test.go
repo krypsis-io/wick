@@ -136,7 +136,10 @@ func wantOK(t *testing.T, got result) {
 }
 
 func TestDefaultLimitsMatchDesign(t *testing.T) {
-	want := limits{body: 64 << 20, event: 8 << 20, inFlight: 128 << 20, regular: 32, streams: 64}
+	want := limits{
+		body: 64 << 20, event: 8 << 20, inFlight: 128 << 20, regular: 32, streams: 64,
+		redactBase: 10 * time.Second, redactPerMiB: 5 * time.Second, abandoned: 4,
+	}
 	if got := defaultLimits(); got != want {
 		t.Errorf("default limits = %+v, want %+v", got, want)
 	}
@@ -1570,4 +1573,25 @@ func TestHelmReleaseConfigMapsMasked(t *testing.T) {
 	got = do(t, responderSession(t, testResponder(t, false, nil), serveJSON(cr)), "GET", "/apis/example.com/v1/namespaces/apps/backups/nightly")
 	wantOK(t, got)
 	wantAbsent(t, got, payload)
+}
+
+func TestBodyReadErrorHasFixedText(t *testing.T) {
+	marker := "trailer-" + randomToken(t)
+	s := responderSession(t, testResponder(t, false, nil), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+			"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n" + marker + "\r\n\r\n")
+		_ = buf.Flush()
+	}))
+	got := do(t, s, http.MethodGet, "/api/v1/namespaces/default/pods")
+	if got.code != http.StatusBadGateway {
+		t.Fatalf("code = %d, body = %s", got.code, got.body)
+	}
+	if strings.Contains(got.body, marker) || !strings.Contains(got.body, errNotJSON.Error()) {
+		t.Errorf("body = %s", got.body)
+	}
 }

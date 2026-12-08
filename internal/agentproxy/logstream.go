@@ -34,6 +34,7 @@ const (
 	incompleteKeyMarker  = "[REDACTED: incomplete private key block]"
 	incompleteLineMarker = "[REDACTED: incomplete last line]"
 	truncatedMarker      = " [wick: line truncated]"
+	stoppedMarker        = "[wick: the log stream was stopped: "
 )
 
 var (
@@ -81,6 +82,14 @@ func RedactLogStream(resp *http.Response, query url.Values, redact func(string) 
 	if redact == nil {
 		return errors.New("a redact function is required")
 	}
+	return redactLogStream(resp, query, func(text string) (string, error) {
+		return redact(text), nil
+	})
+}
+
+// redactLogStream is RedactLogStream with a redact function that can fail.
+// After an error, the stream has one marker line and ends.
+func redactLogStream(resp *http.Response, query url.Values, redact func(string) (string, error)) error {
 	// The line rules need the plain text of the log.
 	if len(resp.Header.Values("Content-Encoding")) > 0 {
 		return errors.New("the pod log response has a content encoding")
@@ -124,7 +133,7 @@ const (
 type logBody struct {
 	upstream io.Closer
 	reader   *bufio.Reader
-	redact   func(string) string
+	redact   func(string) (string, error)
 	// dropPartial is true when the request has limitBytes.
 	dropPartial bool
 
@@ -191,12 +200,25 @@ func (b *logBody) next() {
 	case line != "" || terminator != "":
 		b.process(line, terminator, truncated)
 	}
-	if err != nil {
+	if err != nil && b.err == nil {
 		if b.state == logHold {
 			b.dropHeld()
 		}
 		b.err = err
 	}
+}
+
+// redactLine returns the redacted form of text. When the redaction fails,
+// it ends the stream with a marker line and returns false.
+func (b *logBody) redactLine(text string) (string, bool) {
+	out, err := b.redact(text)
+	if err == nil {
+		return out, true
+	}
+	b.out = append(b.out, stoppedMarker+err.Error()+"]\n"...)
+	b.err = io.EOF
+	_ = b.upstream.Close()
+	return "", false
 }
 
 // readLine returns the next line without its terminator. It keeps at most
@@ -291,7 +313,9 @@ func (b *logBody) process(line, terminator string, truncated bool) {
 			b.hold(line, terminator, truncated)
 			return
 		}
-		b.emit(b.redact(line), terminator, truncated)
+		if out, ok := b.redactLine(line); ok {
+			b.emit(out, terminator, truncated)
+		}
 		return
 	}
 
@@ -306,7 +330,9 @@ func (b *logBody) process(line, terminator string, truncated bool) {
 		b.hold(line, terminator, truncated)
 		return
 	}
-	b.emit(b.redact(line), terminator, truncated)
+	if out, ok := b.redactLine(line); ok {
+		b.emit(out, terminator, truncated)
+	}
 }
 
 // endLine redacts an END line that follows redacted key lines. In
@@ -367,7 +393,10 @@ func (b *logBody) hold(line, terminator string, truncated bool) {
 
 	block := string(b.held)
 	b.release()
-	redacted := b.redact(block)
+	redacted, ok := b.redactLine(block)
+	if !ok {
+		return
+	}
 	if keySurvives(block, redacted) {
 		redacted = logPlaceholder
 	}

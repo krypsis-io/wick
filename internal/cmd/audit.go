@@ -3,6 +3,8 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"sync"
 	"time"
@@ -53,11 +55,16 @@ type auditEndLine struct {
 }
 
 // openAudit opens the audit file for appending and writes the session line,
-// which records the policy file and its SHA-256 hash.
+// which records the policy file and its SHA-256 hash. The file must not be a
+// symbolic link, must be a regular file of the user and must not be
+// writable by other users.
 func openAudit(path string, policy *agentproxy.Policy, up *agentproxy.Upstream) (*auditLog, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := agentproxy.OpenPrivateFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, err
+		if pathErr := (*fs.PathError)(nil); errors.As(err, &pathErr) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("cannot use the audit file %s: %w", path, err)
 	}
 	l := &auditLog{f: f}
 	line := auditSessionLine{

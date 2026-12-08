@@ -51,19 +51,24 @@ type watchBody struct {
 	red      *redactor
 	secret   bool
 	slot     *slot
+	limiter  *limiter
 
 	pending []byte
 	// freed is the offset up to which the bytes from src are no longer held
 	// in the slot.
-	freed   int64
-	done    bool
-	closing sync.Once
+	freed int64
+	// abandoned is true when a redaction passed its deadline. It still
+	// reads the bytes of its event, so they stay held until the slot is
+	// free.
+	abandoned bool
+	done      bool
+	closing   sync.Once
 }
 
-func newWatchBody(upstream io.ReadCloser, red *redactor, secret bool, s *slot, limit int64) *watchBody {
+func newWatchBody(upstream io.ReadCloser, red *redactor, secret bool, s *slot, limit int64, l *limiter) *watchBody {
 	src := &eventReader{src: upstream, slot: s, limit: limit}
 	dec := json.NewDecoder(src)
-	return &watchBody{upstream: upstream, src: src, dec: dec, red: red, secret: secret, slot: s}
+	return &watchBody{upstream: upstream, src: src, dec: dec, red: red, secret: secret, slot: s, limiter: l}
 }
 
 func (w *watchBody) Read(p []byte) (int, error) {
@@ -94,7 +99,15 @@ func (w *watchBody) next() {
 		w.fail(decodeError(err))
 		return
 	}
-	line, err := w.red.event(ev, w.secret)
+	var line []byte
+	err = w.limiter.redact(w.slot, int(w.dec.InputOffset()-w.src.start), func() error {
+		var redactErr error
+		line, redactErr = w.red.event(ev, w.secret)
+		return redactErr
+	})
+	if errors.Is(err, errRedactTimeout) {
+		w.abandoned = true
+	}
 	if err != nil {
 		w.fail(err)
 		return
@@ -126,7 +139,7 @@ func (w *watchBody) fail(err error) {
 
 // free drops the bytes before offset from the slot.
 func (w *watchBody) free(offset int64) {
-	if offset > w.freed {
+	if offset > w.freed && !w.abandoned {
 		w.slot.drop(offset - w.freed)
 		w.freed = offset
 	}

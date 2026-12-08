@@ -255,13 +255,23 @@ func (a *agentSession) record(ev agentproxy.Event) {
 }
 
 // env returns base without KUBECONFIG and KUBECACHEDIR, plus these two
-// variables for the session.
+// variables for the session. It also removes WICK_KEY, the key of saved
+// token maps, which the agent must not read.
 func (a *agentSession) env(base []string) []string {
 	env := slices.DeleteFunc(slices.Clone(base), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return name == "KUBECONFIG" || name == "KUBECACHEDIR"
+		return envNameIs(name, "KUBECONFIG") || envNameIs(name, "KUBECACHEDIR") || envNameIs(name, keyEnv)
 	})
 	return append(env, "KUBECONFIG="+a.kubeconfig, "KUBECACHEDIR="+a.cacheDir)
+}
+
+// envNameIs reports whether the variable name is want. Windows reads
+// environment names without regard to case, so Wick_Key is WICK_KEY there.
+func envNameIs(name, want string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(name, want)
+	}
+	return name == want
 }
 
 // close stops the proxy, saves the token map, ends the audit file and
