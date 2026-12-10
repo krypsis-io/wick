@@ -4,6 +4,50 @@
 
 * close secret detection gaps and mask --report values ([#39](https://github.com/krypsis-io/wick/issues/39)) ([19818de](https://github.com/krypsis-io/wick/commit/19818dede49dc7586cb1be9c43307cc3a1c85f53))
 
+## [0.6.0](https://github.com/krypsis-io/wick/compare/v0.5.1...v0.6.0) (2026-12-10)
+
+
+### Features
+
+* add a Claude Code hook that redacts Bash and MCP tool output ([#95](https://github.com/krypsis-io/wick/issues/95)) ([3430338](https://github.com/krypsis-io/wick/commit/3430338abab948b72ecf3a4f6893ebd8010d460f))
+* add a proxy mode to the config loader ([#72](https://github.com/krypsis-io/wick/issues/72)) ([8ead42b](https://github.com/krypsis-io/wick/commit/8ead42b5f89fdd24165f1e46252b0e3da94f2c8c))
+* add agent proxy log stream redaction ([#82](https://github.com/krypsis-io/wick/issues/82)) ([1c54e97](https://github.com/krypsis-io/wick/commit/1c54e9774da43a2fb9b5b08a4adc148519db9f65))
+* add the agent proxy core ([#80](https://github.com/krypsis-io/wick/issues/80)) ([ab54302](https://github.com/krypsis-io/wick/commit/ab5430273b0fea0f310c57bd94327f66147ea87e))
+* add the agent proxy read-only policy ([#83](https://github.com/krypsis-io/wick/issues/83)) ([bfe4cb7](https://github.com/krypsis-io/wick/commit/bfe4cb7f74e192c98e2f580f79e8fcc05e61f3e4))
+* add the agent proxy response pipeline ([#84](https://github.com/krypsis-io/wick/issues/84)) ([8367832](https://github.com/krypsis-io/wick/commit/836783229a843ca381bdb5166ef7e7ceefe93911))
+* add the wick run and wick proxy commands ([#88](https://github.com/krypsis-io/wick/issues/88)) ([63dab1d](https://github.com/krypsis-io/wick/commit/63dab1d6b7d407515eea2aa14d9754698cd5473a))
+* add tokenize support to the agent proxy ([#87](https://github.com/krypsis-io/wick/issues/87)) ([d397aeb](https://github.com/krypsis-io/wick/commit/d397aebdd3e158792e4d039494ebe5a13f18ceb4))
+* package wick as a kubectl plugin ([#90](https://github.com/krypsis-io/wick/issues/90)) ([31934b9](https://github.com/krypsis-io/wick/commit/31934b9683bba45ad21911936670f2a9a6a24e01))
+
+
+### Bug Fixes
+
+* close redaction gaps in cookie parsing and header and generic-key rules ([#99](https://github.com/krypsis-io/wick/issues/99)) ([a6fb25b](https://github.com/krypsis-io/wick/commit/a6fb25bb90819a49292c42251ca23e37e88b47a4))
+* close redaction gaps in the JSON, YAML and env format walkers ([#100](https://github.com/krypsis-io/wick/issues/100)) ([29186d0](https://github.com/krypsis-io/wick/commit/29186d0aa7d5daae312ecb1c9509c285a5b3b7ab))
+* close redaction gaps in the proxy log stream and token mapping ([#98](https://github.com/krypsis-io/wick/issues/98)) ([506128c](https://github.com/krypsis-io/wick/commit/506128c0b16a5ceb2922e86061cc4a3a3c5296e9))
+* harden the agent proxy limits and file handling ([#101](https://github.com/krypsis-io/wick/issues/101)) ([21726b0](https://github.com/krypsis-io/wick/commit/21726b06643c1ff5d7946ca208a45cf8b7498675))
+* mask Helm release data in ConfigMaps for the agent proxy ([#93](https://github.com/krypsis-io/wick/issues/93)) ([2e66439](https://github.com/krypsis-io/wick/commit/2e66439d24fd7217cc4bff4d42b571a5990c040f))
+* parse the last-applied annotation when redacting Secrets ([#57](https://github.com/krypsis-io/wick/issues/57)) ([#73](https://github.com/krypsis-io/wick/issues/73)) ([5e546eb](https://github.com/krypsis-io/wick/commit/5e546ebb09d76d3608c3c2d8e3615c87b139b796))
+
+
+### Performance Improvements
+
+* compile the embedded detection rules once ([#79](https://github.com/krypsis-io/wick/issues/79)) ([06f0a9e](https://github.com/krypsis-io/wick/commit/06f0a9e9aa745989ce9f13a461ac06d2e628e862))
+* make redaction time linear in input size ([#102](https://github.com/krypsis-io/wick/issues/102)) ([09735a1](https://github.com/krypsis-io/wick/commit/09735a17e2ad4e131ee55bfac6d10f1153aa90ad))
+
+
+### Dependencies
+
+* Update kubernetes monorepo to v0.37.3 ([#81](https://github.com/krypsis-io/wick/issues/81)) ([3b3f9eb](https://github.com/krypsis-io/wick/commit/3b3f9ebb6bc9c981947415c34b66d9648336a85f))
+* Update module github.com/go-logr/logr to v1.4.4 ([#89](https://github.com/krypsis-io/wick/issues/89)) ([8533a22](https://github.com/krypsis-io/wick/commit/8533a228e7398ac502da6a8e7454e0eba22be770))
+* Update module github.com/spf13/pflag to v1.1.0 ([#92](https://github.com/krypsis-io/wick/issues/92)) ([249f3d3](https://github.com/krypsis-io/wick/commit/249f3d3aece32710f753cc4b718ded85b21ef436))
+* Update module golang.org/x/sys to v0.51.0 ([#103](https://github.com/krypsis-io/wick/issues/103)) ([4ec3a12](https://github.com/krypsis-io/wick/commit/4ec3a1231ecdd320264b5e355455b1004aac4f58))
+
+
+### Documentation
+
+* add the Claude Code hook design ([#94](https://github.com/krypsis-io/wick/issues/94)) ([d678a29](https://github.com/krypsis-io/wick/commit/d678a29ece852f717fd2755cf1b77c09d13adceb))
+
 ## [0.5.1](https://github.com/krypsis-io/wick/compare/v0.5.0...v0.5.1) (2026-12-05)
 
 
